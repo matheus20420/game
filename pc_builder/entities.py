@@ -22,7 +22,7 @@ class Latch:
 
 
 class Slot:
-    def __init__(self, kind, rect, sprite, needs_latch=False, latch=None, label=""):
+    def __init__(self, kind, rect, sprite, needs_latch=False, latch=None, label="", draw_base=True):
         self.kind = kind
         self.rect = rect
         self.sprite = sprite
@@ -30,6 +30,13 @@ class Slot:
         self.latch = latch
         self.filled = False
         self.label = label
+        self.latch = latch
+        self.filled = False
+        self.label = label
+        # Falso quando o encaixe já aparece desenhado na arte da placa (CPU,
+        # RAM, SSD) — nesse caso não desenhamos um sprite de slot por cima,
+        # só o destaque verde/vermelho ao arrastar uma peça por cima.
+        self.draw_base = draw_base
 
     def can_accept(self, part):
         if self.filled or part.kind != self.kind:

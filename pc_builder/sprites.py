@@ -1,13 +1,31 @@
-"""Geração de sprites em "pixel art": desenha numa Surface pequena (baixa
-resolução, de propósito) e escala sem suavizar, pra dar o visual retro."""
+"""Sprites da cena de montagem: parte é "pixel art" desenhada em código
+(desenha numa Surface pequena e escala sem suavizar, visual retro) e parte
+é arte pronta (board, CPU, RAM, PSU, HD) carregada de assets/."""
 
 import math
+import os
 import random
 
 import pygame
 
 from constants import SCALE
 
+from constants import SCALE
+
+ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+
+
+def load_fit(filename, box_w, box_h):
+    """Carrega um PNG de assets/ e encaixa (mantendo proporção, centralizado
+    e com padding transparente) dentro de uma caixa box_w x box_h."""
+    img = pygame.image.load(os.path.join(ASSETS_DIR, filename)).convert_alpha()
+    iw, ih = img.get_size()
+    scale = min(box_w / iw, box_h / ih)
+    new_size = (max(1, round(iw * scale)), max(1, round(ih * scale)))
+    scaled = pygame.transform.smoothscale(img, new_size)
+    canvas = pygame.Surface((box_w, box_h), pygame.SRCALPHA)
+    canvas.blit(scaled, ((box_w - new_size[0]) // 2, (box_h - new_size[1]) // 2))
+    return canvas
 
 def px(surf, x, y, color):
     w, h = surf.get_size()
@@ -84,8 +102,6 @@ def paint_board(surf, w, h):
     hline(surf, 0, w, h - 1, edge)
     vline(surf, 0, 0, h, edge)
     vline(surf, w - 1, 0, h, edge)
-
-
 def paint_cpu_socket(surf, w, h):
     frame = (60, 60, 68)
     inner = (18, 18, 22)
@@ -116,8 +132,6 @@ def paint_cpu_piece(surf, w, h):
     rect(surf, 2, 2, 6, 6, corner)
     txt = (150, 150, 158)
     hline(surf, 8, w - 8, h // 2, txt)
-
-
 def paint_ram_socket(surf, w, h):
     wall = (52, 52, 60)
     inner = (16, 16, 20)
@@ -152,8 +166,6 @@ def paint_ram_piece(surf, w, h):
     for x in range(2, w - 2, 3):
         if x < w // 2 - 2 or x > w // 2 + 1:
             rect(surf, x, 0, x + 2, 6, gold)
-
-
 def paint_ssd_slot(surf, w, h):
     wall = (50, 50, 58)
     rect(surf, 0, 0, w, h, wall)
@@ -191,41 +203,30 @@ def paint_hdd_piece(surf, w, h):
     circle(surf, w // 2, h // 2, 2, (30, 30, 34))
     label = (230, 230, 225)
     rect(surf, 4, h - 10, w - 4, h - 4, label)
-
-
 def paint_psu_bay(surf, w, h):
     frame = (55, 55, 62)
     rect(surf, 0, 0, w, h, frame)
     rect(surf, 3, 3, w - 3, h - 3, (20, 20, 24))
 
 
-def paint_psu_piece(surf, w, h):
-    body = (45, 45, 52)
-    rect(surf, 0, 0, w, h, body)
-    noise(surf, 0, 0, w, h, body, 5, random.Random(41))
-    circle(surf, w // 2, h // 2, min(w, h) // 3, (25, 25, 30))
-    for a in range(0, 360, 30):
-        x = int(w / 2 + math.cos(math.radians(a)) * (min(w, h) // 3 - 2))
-        y = int(h / 2 + math.sin(math.radians(a)) * (min(w, h) // 3 - 2))
-        px(surf, x, y, (60, 60, 68))
-    rect(surf, 0, 0, w, 3, (90, 90, 98))
-
-
 def build_sprites(width, height):
-    """Gera (uma vez) todos os sprites usados na cena de montagem."""
+    """Gera (uma vez) todos os sprites usados na cena de montagem: board,
+    CPU, RAM, PSU e HD vêm de assets/ (arte do "GAMING MASTER"); o resto
+    (mesa, soquetes, travas, SSD) é pixel art desenhada em código."""
     return {
         "desk": make_sprite(width // SCALE, height // SCALE, paint_desk),
-        "board": make_sprite(160, 110, paint_board),
+        "board": load_fit("board.png", 380, 450),
         "cpu_socket": make_sprite(30, 30, paint_cpu_socket),
         "cpu_lever": make_sprite(20, 5, paint_cpu_lever),
-        "cpu_piece": make_sprite(30, 30, paint_cpu_piece),
+        "cpu_piece": load_fit("cpu_piece.png", 92, 92),
         "ram_socket": make_sprite(16, 56, paint_ram_socket),
         "latch": make_sprite(20, 6, paint_latch),
-        "ram_piece": make_sprite(13, 52, paint_ram_piece),
-        "ssd_slot": make_sprite(40, 10, paint_ssd_slot),
-        "ssd_piece": make_sprite(38, 8, paint_ssd_piece),
+        "ram_piece": load_fit("ram_piece.png", 62, 195),
+        "ssd_slot": make_sprite(44, 7, paint_ssd_slot),
+        "ssd_piece": make_sprite(42, 6, paint_ssd_piece),
         "hdd_bay": make_sprite(40, 32, paint_hdd_bay),
-        "hdd_piece": make_sprite(38, 30, paint_hdd_piece),
+        "hdd_piece": load_fit("hdd_piece.png", 160, 130),
         "psu_bay": make_sprite(40, 40, paint_psu_bay),
-        "psu_piece": make_sprite(38, 38, paint_psu_piece),
+        "psu_piece": load_fit("psu_piece.png", 160, 160),
+    }
     }

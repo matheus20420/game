@@ -13,9 +13,10 @@ ACCEPT_TINT = (60, 200, 90, 90)
 REJECT_TINT = (200, 60, 60, 90)
 
 POP_DURATION = 0.14
-BOARD_POS = (60, 60)
-BAY_POS = (860, 60)
-TRAY_Y = 620
+BOARD_POS = (60, 50)
+BOARD_SIZE = (380, 450)
+BAY_POS = (520, 60)
+TRAY_Y = 600
 
 
 class BuildScene:
@@ -36,28 +37,38 @@ class BuildScene:
 
     def _build_layout(self):
         s = self.sprites
-        board_rect = s["board"].get_rect(topleft=BOARD_POS)
+        bx, by = BOARD_POS
+        board_rect = pygame.Rect(bx, by, *BOARD_SIZE)
 
-        cpu_socket_rect = s["cpu_socket"].get_rect(
-            topleft=(BOARD_POS[0] + 60, BOARD_POS[1] + 40)
-        )
+        # Posições relativas à arte da placa (board.png): ali já aparecem
+        # desenhados o soquete da CPU, os slots de RAM e o M.2 (SSD), então
+        # esses três "encaixes" não têm sprite próprio — só a área de
+        # colisão, com destaque verde/vermelho ao arrastar uma peça por cima.
+        cpu_socket_rect = pygame.Rect(bx + 166, by + 90, 78, 81)
         cpu_lever = Latch(
-            pygame.Rect(cpu_socket_rect.right + 4, cpu_socket_rect.centery - 10, 80, 20),
+            pygame.Rect(cpu_socket_rect.right + 4, cpu_socket_rect.centery - 9, 60, 18),
             s["cpu_lever"],
         )
-        cpu_slot = Slot("CPU", cpu_socket_rect, s["cpu_socket"], needs_latch=True, latch=cpu_lever, label="CPU")
-
-        ram_socket_rect = s["ram_socket"].get_rect(
-            topleft=(BOARD_POS[0] + 420, BOARD_POS[1] + 40)
+        cpu_slot = Slot(
+            "CPU", cpu_socket_rect, s["cpu_socket"], needs_latch=True, latch=cpu_lever,
+            label="CPU", draw_base=False,
         )
+
+        ram_socket_rect = pygame.Rect(bx + 279, by + 29, 55, 215)
         ram_latch = Latch(
-            pygame.Rect(ram_socket_rect.x - 8, ram_socket_rect.bottom + 4, ram_socket_rect.width + 16, 24),
+            pygame.Rect(ram_socket_rect.x - 6, ram_socket_rect.bottom + 4, ram_socket_rect.width + 12, 18),
             s["latch"],
         )
-        ram_slot = Slot("RAM", ram_socket_rect, s["ram_socket"], needs_latch=True, latch=ram_latch, label="RAM")
+        ram_slot = Slot(
+            "RAM", ram_socket_rect, s["ram_socket"], needs_latch=True, latch=ram_latch,
+            label="RAM", draw_base=False,
+        )
 
-        ssd_slot_rect = s["ssd_slot"].get_rect(topleft=(BOARD_POS[0] + 60, BOARD_POS[1] + 320))
-        ssd_slot = Slot("SSD", ssd_slot_rect, s["ssd_slot"], needs_latch=False, label="SSD")
+        ssd_slot_rect = pygame.Rect(bx + 68, by + 230, 176, 29)
+        ssd_slot = Slot("SSD", ssd_slot_rect, s["ssd_slot"], needs_latch=False, label="SSD", draw_base=False)
+
+        hdd_bay_rect = s["hdd_bay"].get_rect(topleft=BAY_POS)
+        hdd_slot = Slot("HDD", hdd_bay_rect, s["hdd_bay"], needs_latch=False, label="HD")
 
         hdd_bay_rect = s["hdd_bay"].get_rect(topleft=BAY_POS)
         hdd_slot = Slot("HDD", hdd_bay_rect, s["hdd_bay"], needs_latch=False, label="HD")
@@ -70,10 +81,10 @@ class BuildScene:
         self.latches = [cpu_lever, ram_latch]
         self.parts = [
             Part("CPU", s["cpu_piece"], (80, TRAY_Y), "CPU"),
-            Part("RAM", s["ram_piece"], (240, TRAY_Y - 20), "RAM"),
-            Part("SSD", s["ssd_piece"], (400, TRAY_Y + 30), "SSD"),
-            Part("HDD", s["hdd_piece"], (560, TRAY_Y), "HD"),
-            Part("PSU", s["psu_piece"], (760, TRAY_Y), "Fonte"),
+            Part("RAM", s["ram_piece"], (220, TRAY_Y - 20), "RAM"),
+            Part("SSD", s["ssd_piece"], (360, TRAY_Y + 40), "SSD"),
+            Part("HDD", s["hdd_piece"], (580, TRAY_Y), "HD"),
+            Part("PSU", s["psu_piece"], (800, TRAY_Y), "Fonte"),
         ]
 
     def reset(self):
@@ -153,16 +164,21 @@ class BuildScene:
             would_accept = over and slot.can_accept(dragging)
             would_reject = over and not would_accept
 
-            img = slot.sprite.copy()
-            if would_accept:
-                tint = pygame.Surface(img.get_size(), pygame.SRCALPHA)
-                tint.fill(ACCEPT_TINT)
-                img.blit(tint, (0, 0))
-            elif would_reject:
-                tint = pygame.Surface(img.get_size(), pygame.SRCALPHA)
-                tint.fill(REJECT_TINT)
-                img.blit(tint, (0, 0))
-            surface.blit(img, slot.rect.topleft)
+            if slot.draw_base:
+                img = slot.sprite.copy()
+                if would_accept:
+                    tint = pygame.Surface(img.get_size(), pygame.SRCALPHA)
+                    tint.fill(ACCEPT_TINT)
+                    img.blit(tint, (0, 0))
+                elif would_reject:
+                    tint = pygame.Surface(img.get_size(), pygame.SRCALPHA)
+                    tint.fill(REJECT_TINT)
+                    img.blit(tint, (0, 0))
+                surface.blit(img, slot.rect.topleft)
+            elif would_accept or would_reject:
+                tint = pygame.Surface(slot.rect.size, pygame.SRCALPHA)
+                tint.fill(ACCEPT_TINT if would_accept else REJECT_TINT)
+                surface.blit(tint, slot.rect.topleft)
 
             label_surf = self.font_small.render(slot.label, True, (220, 220, 220))
             surface.blit(label_surf, (slot.rect.centerx - label_surf.get_width() // 2, slot.rect.top - 18))
