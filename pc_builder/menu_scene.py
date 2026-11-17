@@ -33,7 +33,7 @@ class Button:
 
 
 class MenuScene:
-    def __init__(self, on_play, on_quit):
+    def __init__(self, on_play, on_quit, on_play_business=None):
         self.on_quit = on_quit
         self.title_font = pygame.font.SysFont("Arial", 64, bold=True)
         self.subtitle_font = pygame.font.SysFont("Arial", 24)
@@ -44,8 +44,9 @@ class MenuScene:
         self.size = (w, h)
         cx, cy = w // 2, h // 2
         self.buttons = [
-            Button(pygame.Rect(cx - 160, cy + 10, 320, 64), "NOVO JOGO", on_play),
-            Button(pygame.Rect(cx - 160, cy + 92, 320, 64), "SAIR", on_quit),
+            Button(pygame.Rect(cx - 160, cy + 10, 320, 64), "MODO CONSERTO", on_play),
+            Button(pygame.Rect(cx - 160, cy + 92, 320, 64), "MODO EMPRESA", on_play_business or on_play),
+            Button(pygame.Rect(cx - 160, cy + 174, 320, 64), "SAIR", on_quit),
         ]
 
     def handle_event(self, event):
@@ -75,4 +76,4 @@ class MenuScene:
             button.draw(surface, self.button_font)
 
         hint_surf = self.hint_font.render("ESC = sair", True, HINT_COLOR)
-        surface.blit(hint_surf, hint_surf.get_rect(center=(cx, cy + 190)))
+        surface.blit(hint_surf, hint_surf.get_rect(center=(cx, cy + 272)))

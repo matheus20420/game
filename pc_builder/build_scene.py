@@ -407,6 +407,7 @@ class BuildScene:
         self.manual_button_rect = pygame.Rect(bx, by, 160, 40)
         self.market_button_rect = pygame.Rect(bx, by + 48, 160, 40)
         self.power_button_rect = pygame.Rect(bx, by + 96, 160, 44)
+        self.sell_button_rect = pygame.Rect(bx, by + 148, 160, 44)  # só aparece no modo empresa
 
         self.parts = []
         for kind in PART_ORDER:
@@ -500,6 +501,8 @@ class BuildScene:
             slot.filled = False
         for part in self.parts:
             if not part.owned:
+                part.locked = False
+                part.dragging = False
                 continue
             slot = self._slot(part.kind)
             part.pos = list(slot.rect.center)
@@ -612,6 +615,15 @@ class BuildScene:
         if self.show_story:
             self.show_story = False
             return
+        if self.show_benchmark:
+            self.show_benchmark = False
+            return
+        if self.pending_offer is not None:
+            self._handle_offer_click(pos)
+            return
+        if self.show_pricing:
+            self._handle_pricing_click(pos)
+            return
         if self.show_market:
             self._handle_market_click(pos)
             return
@@ -627,6 +639,9 @@ class BuildScene:
             return
         if self.power_button_rect.collidepoint(mx, my):
             self._toggle_power()
+            return
+        if self.mode == "business" and self.sell_button_rect.collidepoint(mx, my):
+            self._handle_sell_button()
             return
         for latch in self.latches:
             if latch.rect.collidepoint(mx, my):
@@ -745,12 +760,31 @@ class BuildScene:
             return
         self.diagnosing = False
         self.powered_on = True
-        if self.fee_awarded:
+        if self.mode == "business":
+            self.message = "PC ligado! Tudo funcionando."
+        elif self.fee_awarded:
             self.message = "PC ligado! Tudo funcionando."
         else:
             self.fee_awarded = True
             self.money += REPAIR_FEE
             self.message = f"PC ligado! Cliente satisfeito — você ganhou {format_money(REPAIR_FEE)}."
+        if self.os_installed:
+            self.benchmark_score = self.performance_score()
+            self.show_benchmark = True
+            self.message += " Confira o benchmark."
+
+    # --- benchmark / "indicado para" ------------------------------------
+
+    def performance_score(self):
+        cpu, gpu, ram = self._part("CPU"), self._part("GPU"), self._part("RAM")
+        score = cpu.score * 1.6 + gpu.score * 2.2 + ram.gb * 1.0
+        if any(self._slot(k).filled for k in ("SSD", "SSD_M2")):
+            score += 18  # SSD deixa tudo mais responsivo
+        return round(score)
+
+    def performance_uses(self, score):
+        uses = [label for threshold, label in PERFORMANCE_TIERS if score >= threshold]
+        return uses[-3:] if len(uses) > 3 else uses
 
     def _market_panel_rect(self):
         w, h = self.screen_size
@@ -793,9 +827,22 @@ class BuildScene:
             if buy_rect.collidepoint(pos):
                 if self.market_tab == "PLACA":
                     self._buy_board(variant)
+                elif self.market_tab == "OS":
+                    self._buy_os(variant)
                 else:
                     self._buy(self.market_tab, variant)
                 return
+
+    def _buy_os(self, variant):
+        """Sistema operacional não é peça física — instala na hora, igual
+        trocar a placa."""
+        if variant["price"] > self.money:
+            self.message = f"Sem saldo pra comprar {variant['label']} ({format_money(variant['price'])})."
+            return
+        self.money -= variant["price"]
+        self.os_installed = variant["id"]
+        self.message = f"{variant['label']} instalado! Liga o PC pra ver o benchmark."
+        self.show_market = False
 
     def _buy_board(self, variant):
         """Trocar a placa-mãe é instantâneo (não é uma peça que se arrasta
@@ -848,6 +895,101 @@ class BuildScene:
             self.message = f"{variant['label']} chegou! Encaixa ela no lugar certo."
         self.show_market = False
 
+    # --- modo empresa: anunciar, propostas, venda -----------------------
+
+    def fair_price(self):
+        """Soma o preço de cada peça instalada (+ o SO) com uma margem —
+        é o preço "justo" que a loja indicaria pra esse PC."""
+        total = sum(p.price for p in self.parts if p.locked)
+        if self.os_installed:
+            total += self._variant("OS", self.os_installed)["price"]
+        return round(total * BUSINESS_FAIR_MARKUP, 2)
+
+    def _handle_sell_button(self):
+        if self.for_sale:
+            self.message = f"Já tá anunciado por {format_money(self.listing_price)}. Aguarde o comprador."
+            return
+        missing = self._missing_requirement()
+        if missing:
+            self.message = f"Pra anunciar, falta instalar: {missing}."
+            return
+        if not self.os_installed:
+            self.message = "Pra anunciar, instala um sistema operacional primeiro (aba SO na loja)."
+            return
+        self.show_pricing = True
+
+    def _pricing_panel_rect(self):
+        w, h = self.screen_size
+        return pygame.Rect(w // 2 - 240, h // 2 - 190, 480, 380)
+
+    def _pricing_option_rects(self, panel):
+        fair = self.fair_price()
+        rows = []
+        y = panel.y + 110
+        for mult in BUSINESS_PRICE_MULTIPLIERS:
+            price = round(fair * mult, 2)
+            rows.append((mult, price, pygame.Rect(panel.x + 30, round(y), panel.width - 60, 50)))
+            y += 60
+        return rows
+
+    def _handle_pricing_click(self, pos):
+        panel = self._pricing_panel_rect()
+        cancel_rect = pygame.Rect(panel.right - 50, panel.y + 14, 36, 36)
+        if cancel_rect.collidepoint(pos):
+            self.show_pricing = False
+            return
+        for _mult, price, rect in self._pricing_option_rects(panel):
+            if rect.collidepoint(pos):
+                self._list_for_sale(price)
+                return
+
+    def _list_for_sale(self, price):
+        self.listing_price = price
+        self.for_sale = True
+        self.sale_elapsed = 0.0
+        self.next_offer_check = random.uniform(6.0, 12.0)
+        self.pending_offer = None
+        self.show_pricing = False
+        self.message = f"Anunciado por {format_money(price)}. Aguardando comprador..."
+
+    def _update_sale(self, dt):
+        self.sale_elapsed += dt
+        fair = self.fair_price()
+        ratio = self.listing_price / fair if fair > 0 else 1.0
+        # Preço no "justo" (ratio=1) demora BUSINESS_BASE_WAIT segundos em
+        # média; mais caro demora (bem) mais, mais barato vende quase na hora.
+        expected_wait = BUSINESS_BASE_WAIT * max(0.25, ratio) ** 3
+        chance = dt / max(0.5, expected_wait)
+        if random.random() < chance:
+            self._complete_sale(self.listing_price)
+            return
+        if self.sale_elapsed >= self.next_offer_check:
+            self.next_offer_check = self.sale_elapsed + random.uniform(7.0, 14.0)
+            frac = random.uniform(*BUSINESS_OFFER_RATIO_RANGE)
+            self.pending_offer = round(self.listing_price * frac, 2)
+            self.message = f"Chegou uma proposta de {format_money(self.pending_offer)}!"
+
+    def _offer_panel_rect(self):
+        w, h = self.screen_size
+        return pygame.Rect(w // 2 - 240, h // 2 - 120, 480, 240)
+
+    def _handle_offer_click(self, pos):
+        panel = self._offer_panel_rect()
+        accept_rect = pygame.Rect(panel.x + 40, panel.bottom - 64, 180, 44)
+        decline_rect = pygame.Rect(panel.right - 220, panel.bottom - 64, 180, 44)
+        if accept_rect.collidepoint(pos):
+            price = self.pending_offer
+            self.pending_offer = None
+            self._complete_sale(price)
+        elif decline_rect.collidepoint(pos):
+            self.pending_offer = None
+            self.message = f"Proposta recusada — continua anunciado por {format_money(self.listing_price)}."
+
+    def _complete_sale(self, price):
+        self.money += price
+        self.message = f"Vendido por {format_money(price)}! Monte o próximo PC."
+        self._clear_bench_for_next_build()
+
     def _beep_schedule(self, pattern):
         segments = []
         t = 0.0
@@ -874,6 +1016,8 @@ class BuildScene:
             self.spin_time += dt
         if self.diagnosing:
             self.beep_time += dt
+        if self.mode == "business" and self.for_sale and self.pending_offer is None:
+            self._update_sale(dt)
 
     # --- desenho ---------------------------------------------------------
 
@@ -997,6 +1141,12 @@ class BuildScene:
             "DESLIGAR" if self.powered_on else "LIGAR PC",
             (80, 200, 110) if self.powered_on else (70, 70, 78),
         )
+        if self.mode == "business":
+            sell_label = f"ANUNCIADO" if self.for_sale else "ANUNCIAR"
+            self._draw_button(
+                surface, self.sell_button_rect, sell_label,
+                (255, 200, 40) if not self.for_sale else (90, 90, 60),
+            )
 
         if self.diagnosing and self.broken_kind is not None:
             pattern = BEEP_CODES[self.broken_kind]
@@ -1006,21 +1156,19 @@ class BuildScene:
         height = surface.get_height()
         draw_w, cap_w = self._total_draw(), self._psu_capacity()
         board = self._variant("PLACA", self.board_variant_id)
+        os_label = self._variant("OS", self.os_installed)["label"] if self.os_installed else "nenhum"
         status = (
             f"Carteira: {format_money(self.money)}   |   "
             f"Consumo: {draw_w:.0f}W / {cap_w:.0f}W   |   "
-            f"Placa: {board['label']} ({SOCKET_LABEL[board['socket']]})"
+            f"Placa: {board['label']} ({SOCKET_LABEL[board['socket']]})   |   "
+            f"SO: {os_label}"
         )
+        if self.mode == "business" and self.for_sale:
+            status += f"   |   Anunciado: {format_money(self.listing_price)}"
         surface.blit(self.font.render(status, True, TEXT_COLOR), (20, height - 60))
         surface.blit(self.font.render(self.message, True, MSG_COLOR), (20, height - 34))
-        surface.blit(
-            self.font_small.render(
-                "Clique numa peça instalada pra tirar | Q/E ou roda do mouse = girar | "
-                "R = reiniciar | ESC = voltar ao menu",
-                True, HINT_COLOR,
-            ),
-            (20, 20),
-        )
+        hint = "Clique numa peça instalada pra tirar | Q/E ou roda do mouse = girar | R = reiniciar | ESC = voltar ao menu"
+        surface.blit(self.font_small.render(hint, True, HINT_COLOR), (20, 20))
 
         if self.show_manual:
             self._draw_manual(surface)
@@ -1028,6 +1176,12 @@ class BuildScene:
             self._draw_market(surface)
         if self.show_story:
             self._draw_story(surface)
+        if self.show_pricing:
+            self._draw_pricing(surface)
+        if self.pending_offer is not None:
+            self._draw_offer(surface)
+        if self.show_benchmark:
+            self._draw_benchmark(surface)
 
     def _draw_manual(self, surface):
         w, h = self.screen_size
@@ -1084,6 +1238,8 @@ class BuildScene:
 
         if self.market_tab == "PLACA":
             current_id = self.board_variant_id
+        elif self.market_tab == "OS":
+            current_id = self.os_installed
         else:
             current_id = self._part(self.market_tab).variant_id if self._part(self.market_tab).owned else None
         for variant, rect in self._market_row_rects(panel):
@@ -1118,6 +1274,20 @@ class BuildScene:
             buy_label = self.font_small.render("Comprar", True, (30, 26, 10))
             surface.blit(buy_label, buy_label.get_rect(center=buy_rect.center))
 
+    def _wrap_text(self, font, text, max_width):
+        words = text.split(" ")
+        lines, current = [], ""
+        for word in words:
+            trial = (current + " " + word).strip()
+            if font.size(trial)[0] > max_width:
+                lines.append(current)
+                current = word
+            else:
+                current = trial
+        if current:
+            lines.append(current)
+        return lines
+
     def _draw_story(self, surface):
         w, h = self.screen_size
         panel = pygame.Rect(w // 2 - 280, 150, 560, 380)
@@ -1127,40 +1297,127 @@ class BuildScene:
         pygame.draw.rect(surface, (32, 30, 36), panel, border_radius=14)
         pygame.draw.rect(surface, (90, 90, 100), panel, 2, border_radius=14)
 
-        title = self.font_big.render("Novo serviço chegou", True, (235, 235, 240))
-        surface.blit(title, (panel.x + 24, panel.y + 20))
-
-        # quebra a historinha em linhas que cabem na largura do painel
-        words = self.story_text.split(" ")
-        lines, current = [], ""
-        for word in words:
-            trial = (current + " " + word).strip()
-            if self.font.size(trial)[0] > panel.width - 48:
-                lines.append(current)
-                current = word
-            else:
-                current = trial
-        if current:
-            lines.append(current)
-
-        y = panel.y + 74
-        for line in lines:
-            line_surf = self.font.render(line, True, (220, 220, 225))
-            surface.blit(line_surf, (panel.x + 24, y))
-            y += 30
-
-        y += 14
-        fee_surf = self.font_small.render(
-            f"O cliente paga {format_money(REPAIR_FEE)} quando o PC ligar de novo.",
-            True, (150, 220, 160),
-        )
-        surface.blit(fee_surf, (panel.x + 24, y))
-        y += 26
-        money_surf = self.font_small.render(
-            f"Você começa com {format_money(self.money)} pra comprar a peça certa na {MARKET_NAME}.",
-            True, (255, 200, 40),
-        )
-        surface.blit(money_surf, (panel.x + 24, y))
+        if self.mode == "business":
+            title = self.font_big.render("Monte e venda PCs", True, (235, 235, 240))
+            surface.blit(title, (panel.x + 24, panel.y + 20))
+            body = (
+                "Você abriu uma lojinha de montagem. Compra as peças na "
+                f"{MARKET_NAME}, monta um PC que ligue, instala um sistema "
+                "operacional e anuncia pra vender. Quanto mais caro em cima "
+                "do preço justo, mais demora (ou chega uma proposta mais "
+                "baixa) — barato demais vende quase na hora."
+            )
+            lines = self._wrap_text(self.font, body, panel.width - 48)
+            y = panel.y + 74
+            for line in lines:
+                surface.blit(self.font.render(line, True, (220, 220, 225)), (panel.x + 24, y))
+                y += 30
+            y += 14
+            money_surf = self.font_small.render(
+                f"Você começa com {format_money(self.money)}.", True, (255, 200, 40),
+            )
+            surface.blit(money_surf, (panel.x + 24, y))
+        else:
+            title = self.font_big.render("Novo serviço chegou", True, (235, 235, 240))
+            surface.blit(title, (panel.x + 24, panel.y + 20))
+            lines = self._wrap_text(self.font, self.story_text, panel.width - 48)
+            y = panel.y + 74
+            for line in lines:
+                surface.blit(self.font.render(line, True, (220, 220, 225)), (panel.x + 24, y))
+                y += 30
+            y += 14
+            fee_surf = self.font_small.render(
+                f"O cliente paga {format_money(REPAIR_FEE)} quando o PC ligar de novo.",
+                True, (150, 220, 160),
+            )
+            surface.blit(fee_surf, (panel.x + 24, y))
+            y += 26
+            money_surf = self.font_small.render(
+                f"Você começa com {format_money(self.money)} pra comprar a peça certa na {MARKET_NAME}.",
+                True, (255, 200, 40),
+            )
+            surface.blit(money_surf, (panel.x + 24, y))
 
         hint = self.font_small.render("Clique em qualquer lugar pra começar", True, (170, 170, 175))
+        surface.blit(hint, (panel.x + 24, panel.bottom - 34))
+
+    def _draw_pricing(self, surface):
+        w, h = self.screen_size
+        panel = self._pricing_panel_rect()
+        shade = pygame.Surface((w, h), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 180))
+        surface.blit(shade, (0, 0))
+        pygame.draw.rect(surface, (32, 30, 36), panel, border_radius=14)
+        pygame.draw.rect(surface, (255, 200, 40), panel, 2, border_radius=14)
+
+        title = self.font_big.render("Por quanto anunciar?", True, (235, 235, 240))
+        surface.blit(title, (panel.x + 24, panel.y + 16))
+        fair_surf = self.font_small.render(
+            f"Preço justo (custo das peças + margem): {format_money(self.fair_price())}",
+            True, (180, 180, 185),
+        )
+        surface.blit(fair_surf, (panel.x + 24, panel.y + 52))
+
+        close_rect = pygame.Rect(panel.right - 50, panel.y + 14, 36, 36)
+        pygame.draw.rect(surface, (60, 60, 66), close_rect, border_radius=8)
+        surface.blit(self.font.render("X", True, (230, 230, 230)), self.font.render("X", True, (230, 230, 230)).get_rect(center=close_rect.center))
+
+        labels = {0.85: "Baratinho (vende rápido)", 1.0: "Preço justo", 1.2: "Com lucro", 1.5: "Caríssimo (demora)"}
+        for mult, price, rect in self._pricing_option_rects(panel):
+            pygame.draw.rect(surface, (44, 48, 54), rect, border_radius=10)
+            label_surf = self.font.render(f"{format_money(price)}", True, (230, 230, 230))
+            surface.blit(label_surf, (rect.x + 16, rect.y + 6))
+            detail_surf = self.font_small.render(labels.get(mult, ""), True, (160, 210, 170))
+            surface.blit(detail_surf, (rect.x + 16, rect.y + 28))
+
+    def _draw_offer(self, surface):
+        w, h = self.screen_size
+        panel = self._offer_panel_rect()
+        shade = pygame.Surface((w, h), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 180))
+        surface.blit(shade, (0, 0))
+        pygame.draw.rect(surface, (32, 30, 36), panel, border_radius=14)
+        pygame.draw.rect(surface, (255, 200, 40), panel, 2, border_radius=14)
+
+        title = self.font_big.render("Proposta de compra!", True, (235, 235, 240))
+        surface.blit(title, (panel.x + 24, panel.y + 16))
+        msg = self.font.render(
+            f"Alguém ofereceu {format_money(self.pending_offer)} (anunciado por {format_money(self.listing_price)}).",
+            True, (220, 220, 225),
+        )
+        surface.blit(msg, (panel.x + 24, panel.y + 70))
+
+        accept_rect = pygame.Rect(panel.x + 40, panel.bottom - 64, 180, 44)
+        decline_rect = pygame.Rect(panel.right - 220, panel.bottom - 64, 180, 44)
+        pygame.draw.rect(surface, (90, 200, 110), accept_rect, border_radius=8)
+        pygame.draw.rect(surface, (90, 90, 96), decline_rect, border_radius=8)
+        a_label = self.font.render("Aceitar", True, (20, 24, 20))
+        surface.blit(a_label, a_label.get_rect(center=accept_rect.center))
+        d_label = self.font.render("Recusar", True, (230, 230, 230))
+        surface.blit(d_label, d_label.get_rect(center=decline_rect.center))
+
+    def _draw_benchmark(self, surface):
+        w, h = self.screen_size
+        panel = pygame.Rect(w // 2 - 260, 110, 520, 460)
+        shade = pygame.Surface((w, h), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 180))
+        surface.blit(shade, (0, 0))
+        pygame.draw.rect(surface, (26, 32, 36), panel, border_radius=14)
+        pygame.draw.rect(surface, GLOW_COLOR, panel, 2, border_radius=14)
+
+        title = self.font_big.render("Benchmark GM OS", True, GLOW_COLOR)
+        surface.blit(title, (panel.x + 24, panel.y + 20))
+        score_surf = pygame.font.SysFont("Arial", 48, bold=True).render(str(self.benchmark_score), True, (255, 255, 255))
+        surface.blit(score_surf, (panel.x + 24, panel.y + 64))
+        pts_surf = self.font_small.render("pontos", True, (180, 180, 185))
+        surface.blit(pts_surf, (panel.x + 28 + score_surf.get_width(), panel.y + 98))
+
+        y = panel.y + 140
+        surface.blit(self.font.render("Indicado para:", True, (220, 220, 225)), (panel.x + 24, y))
+        y += 34
+        for use in self.performance_uses(self.benchmark_score):
+            surface.blit(self.font_small.render(f"- {use}", True, (160, 210, 220)), (panel.x + 32, y))
+            y += 26
+
+        hint = self.font_small.render("Clique em qualquer lugar pra fechar", True, (170, 170, 175))
         surface.blit(hint, (panel.x + 24, panel.bottom - 34))

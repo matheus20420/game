@@ -21,10 +21,17 @@ class Game:
         self.show_menu()
 
     def show_menu(self):
-        self.scene = MenuScene(on_play=self.start_game, on_quit=self.quit)
+        self.scene = MenuScene(
+            on_play=self.start_game,
+            on_quit=self.quit,
+            on_play_business=self.start_business,
+        )
 
     def start_game(self):
         self.scene = BuildScene(on_back_to_menu=self.show_menu)
+
+    def start_business(self):
+        self.scene = BuildScene(on_back_to_menu=self.show_menu, mode="business")
 
     def quit(self):
         self.running = False

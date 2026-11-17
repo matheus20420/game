@@ -14,9 +14,9 @@ python3 main.py
 
 | Arquivo | Função |
 |---|---|
-| `main.py` | Ponto de entrada: cria a janela e alterna entre as cenas (menu ↔ montagem). |
-| `menu_scene.py` | Tela de início: título, botões "Novo Jogo" e "Sair". |
-| `build_scene.py` | Cena de montagem: travas, slots, peças arrastáveis (CPU, Cooler, RAM, GPU, SSD, SSD M.2, HD, Fonte), o modelo de placa-mãe/soquete, o manual de bipes, a lojinha e o botão de ligar. |
+| `main.py` | Ponto de entrada: cria a janela e alterna entre as cenas (menu ↔ montagem, em modo conserto ou empresa). |
+| `menu_scene.py` | Tela de início: título, botões "Modo Conserto", "Modo Empresa" e "Sair". |
+| `build_scene.py` | Cena de montagem: travas, slots, peças arrastáveis (CPU, Cooler, RAM, GPU, SSD, SSD M.2, HD, Fonte), o modelo de placa-mãe/soquete, o manual de bipes, a lojinha (com sistema operacional), o botão de ligar/benchmark e, no modo empresa, anunciar/vender. |
 | `entities.py` | Classes `Latch`, `Slot` e `Part` usadas pela cena de montagem. |
 | `sprites.py` | "Pixel art" procedural: mesa de fundo e as baias de HD/SSD/Fonte. |
 | `pc_sprites.py` | Carregador da arte 3D renderizada em `assets/frames/` (`SpriteLibrary`): devolve o quadro mais próximo pra um dado giro (yaw) e inclinação (pitch). |
@@ -137,7 +137,37 @@ Cada peça instalada consome um tanto de watts (a Fonte, ao contrário,
 capacidade da fonte e a placa atual aparecem embaixo, na barra de status.
 Se o consumo passar da capacidade ao ligar, **a fonte queima**: ela sai do
 encaixe sozinha (quebrada de vez, não dá pra só reencaixar a mesma) e
-precisa comprar uma mais forte.
+precisa comprar uma mais forte. Os valores de consumo foram aumentados
+(CPU até 350W na linha HEDT, GPU até 280W no topo de linha) pra fonte
+queimada ser uma ameaça real em configurações mais fortes, não só uma
+curiosidade.
+
+## Sistema operacional e benchmark
+
+A aba **SO** da GM MARKET vende um sistema operacional (GM OS Basic ou GM
+OS Pro) — sem ele, o PC liga mas não tem como medir o desempenho. Com um
+SO instalado, toda vez que o PC liga com sucesso aparece um **benchmark**:
+uma pontuação calculada a partir da CPU, GPU, RAM e se tem algum
+armazenamento rápido (SSD/M.2), mais uma lista do que aquele PC é "bom
+pra" (uso básico, jogos leves/pesados, streaming, edição de vídeo,
+estação de trabalho etc.) — útil tanto pra avaliar o conserto quanto,
+no modo empresa, pra saber se vale a pena anunciar mais caro.
+
+## Modo Empresa
+
+Além do **Modo Conserto** (o padrão, descrito acima), o menu tem um
+**Modo Empresa**: a bancada nasce vazia e você começa com uma grana
+(R$ 600,00) pra comprar peça por peça na GM MARKET, montar um PC do zero,
+instalar um sistema operacional e **ANUNCIAR** ele pra venda. Ao anunciar,
+escolhe um dos 4 preços sugeridos (a partir de um "preço justo" = custo
+das peças + margem) — quanto mais caro em relação ao justo, mais demora
+pra vender (ou só aparece com uma proposta bem mais baixa); quanto mais
+barato, mais rápido vende. Enquanto está anunciado, pode chegar uma
+**proposta** com um valor diferente do anunciado (geralmente mais baixo),
+que dá pra aceitar ou recusar — recusando, continua esperando outro
+comprador (ou outra proposta) pelo preço anunciado. Ao vender, o dinheiro
+cai na carteira e a bancada esvazia pro próximo PC — o progresso (grana)
+fica entre uma venda e outra, só reseta com `R`.
 
 ## Controles
 
@@ -182,13 +212,12 @@ da linha desenhada à mão, se um dia fizer sentido).
 Ideias maiores, ainda não implementadas (pedidas, mas grandes demais pra
 uma passada só):
 
-- **Tipos de serviço**: hoje todo "serviço novo" é um conserto (PC chega
-  montado com uma peça defeituosa). Variar pra também chegar uma montagem
-  do zero (caixa de peças, nada instalado) ou um pedido de upgrade
-  específico ("troca só a GPU por uma mais forte").
-- **Sistema operacional + benchmark**: uma tela de "desktop"/app que
-  calcula uma pontuação de desempenho a partir das peças instaladas (CPU,
-  RAM, GPU) depois que o PC liga — pra ver "quão forte" ficou o PC montado.
+- **Tipos de serviço**: hoje todo "serviço novo" do Modo Conserto é um
+  conserto (PC chega montado com uma peça defeituosa). Variar pra também
+  chegar uma montagem do zero (caixa de peças, nada instalado) ou um
+  pedido de upgrade específico ("troca só a GPU por uma mais forte") —
+  o Modo Empresa já cobre "montagem do zero com venda", mas sem o lado
+  conserto/upgrade.
 - Múltiplos pentes de RAM simultâneos: os 4 slots de RAM da placa ficam
   bem colados (poucos pixels de distância um do outro); numa peça
   renderizada em escala real, dois pentes instalados ao mesmo tempo
