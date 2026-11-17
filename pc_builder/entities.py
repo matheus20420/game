@@ -52,14 +52,13 @@ class Part:
     """Peça arrastável carregada da biblioteca de sprites 3D (pc_sprites).
     `pos` é sempre o centro da peça, pra girar sem "pular" na tela."""
 
-    TRAY_PITCH = 30.0  # inclinação "de vitrine" enquanto não está instalada
+    TRAY_PITCH = 30.0  # inclinação "de vitrine" de uma peça recém-chegada, ainda não instalada
 
-    def __init__(self, kind, lib_name, start_pos, label, scale, tray_scale, install_yaw=0.0, install_pitch=90.0):
+    def __init__(self, kind, lib_name, start_pos, label, scale, install_yaw=0.0, install_pitch=90.0):
         self.kind = kind
         self.lib_name = lib_name
         self.label = label
-        self.scale = scale  # escala "de verdade" (proporção real com a placa), usada ao segurar/instalar
-        self.tray_scale = tray_scale  # escala fixa, só pro ícone na bandeja (senão GPU não cabe do lado de uma RAM)
+        self.scale = scale  # escala real (proporção com a placa) — sempre usada, instalada ou não
         self.install_yaw = install_yaw
         self.install_pitch = install_pitch
         self.tray_yaw = 45.0
@@ -71,7 +70,10 @@ class Part:
         self.dragging = False
         self.pop_timer = 0.0
 
-    def reset(self):
+    def deliver(self):
+        """Uma peça nova comprada chega na bancada (não instalada), num
+        ângulo de "vitrine" — diferente de só tirar uma peça do encaixe, que
+        não move ela (fica largada onde estava)."""
         self.pos = list(self.start_pos)
         self.yaw = self.tray_yaw
         self.pitch = self.TRAY_PITCH

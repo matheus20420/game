@@ -46,35 +46,56 @@ aberta/fechada bem em cima dele — no canto do soquete pra CPU, e um clipe em
 cada PONTA do slot pra RAM (as duas precisam estar abertas, igual numa placa
 de verdade).
 
-## Peça com defeito
+## Peça com defeito, história e dinheiro
 
-Toda partida (incluindo ao reiniciar com `R`) sorteia uma peça "com defeito
-de fábrica", sem aviso nenhum na tela. Se você apertar **LIGAR PC** com tudo
-montado mas essa peça ainda não foi trocada, o PC não liga — mostra um
-padrão de bipes (curto/longo) perto do botão, só isso. O jogador precisa:
+O PC do cliente **já chega montado**: toda partida (incluindo ao reiniciar
+com `R`) começa com as 7 peças instaladas e travadas, prontas — é um
+"serviço" novo de conserto, não uma montagem do zero. O jogo sorteia uma
+peça "com defeito de fábrica" (sem aviso nenhum na tela), uma historinha
+curta contando o que o cliente tava fazendo quando o PC quebrou, e reseta a
+carteira do jogador pro valor inicial (R$ 250,00). Essa tela aparece antes
+de mexer em qualquer coisa; clique em qualquer lugar pra fechar.
+
+Se você apertar **LIGAR PC** (o que já pode fazer de cara) e a peça com
+defeito ainda estiver no lugar, o PC não liga — mostra um padrão de bipes
+(curto/longo) perto do botão, só isso. O jogador precisa:
 
 1. Abrir o **MANUAL (M)**, que lista o padrão de bipes de cada peça.
 2. Comparar com o padrão que apareceu e descobrir qual peça é a culpada.
 3. Abrir a **GM MARKET** (lojinha fictícia, nome e marca próprios do jogo)
-   e comprar a peça certa — comprar a errada não faz mal, só não resolve.
-4. Apertar **LIGAR PC** de novo.
+   e comprar a peça certa. Qualquer compra desconta da carteira (mesmo a
+   errada, que não resolve nada) — sem saldo, a compra é recusada. Comprar
+   a peça certa já tira a velha do encaixe e entrega a nova numa pontinha
+   vazia da mesa.
+4. Encaixar a peça nova no lugar certo.
+5. Apertar **LIGAR PC** de novo. Ligando, o cliente paga a taxa de
+   manutenção (R$ 150,00), que entra na carteira.
 
 ## Controles
 
-- Clique numa peça da bandeja pra pegar, arraste até o encaixe certo e
-  solte.
+- Clique numa peça **já instalada** pra tirar ela do encaixe — ela fica
+  largada exatamente ali (se algo depende dela, como o Cooler da CPU, sai
+  junto). Clique numa peça solta (ou ainda segurando o botão) e arraste até
+  um encaixe pra instalar.
+- Uma peça solta **nunca volta sozinha** pro lugar de origem: se você
+  largar ela fora de um encaixe válido, ela fica exatamente onde foi
+  solta — mova à vontade.
 - `Q` / `E` ou roda do mouse giram a peça (precisa estar alinhada com o
-  encaixe pra aceitar — ex.: a RAM entra girada 90° em relação à bandeja).
+  encaixe pra aceitar — ex.: a RAM entra girada 90° em relação à posição
+  de "vitrine").
 - CPU e RAM têm trava: clique nela pra abrir antes de encaixar a peça (a
   RAM tem uma trava em cada ponta do slot — as duas precisam estar abertas).
+  Tirar uma peça já reabre a trava dela sozinho.
 - O Cooler só encaixa depois da CPU já instalada.
-- Com tudo montado, clique em **LIGAR PC**. Se não ligar, aperte **MANUAL**
+- Clique em **LIGAR PC** a qualquer momento. Se não ligar, aperte **MANUAL**
   (ou `M`) pra ver os padrões de bipe e **GM MARKET** pra comprar a peça
   certa.
-- Com tudo certo, os componentes acendem e o cooler passa a girar.
-- `R` reinicia a montagem atual (sorteia uma nova peça com defeito).
-- `ESC` fecha o manual/a loja se algum estiver aberto; senão, volta ao menu
-  (durante o jogo) ou sai (no menu).
+- Com tudo certo, os componentes acendem e a ventoinha do cooler passa a
+  girar (só a pá, desenhada à parte — a torre do cooler fica parada).
+- `R` reinicia (novo serviço: PC remontado do zero, peça com defeito,
+  história e carteira novos).
+- `ESC` fecha a história/o manual/a loja se algum estiver aberto; senão,
+  volta ao menu (durante o jogo) ou sai (no menu).
 
 ## Roteiro
 
