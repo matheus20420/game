@@ -78,24 +78,3 @@ class Part:
         self.locked = False
         self.dragging = False
         self.pop_timer = 0.0
-
-
-class Cable:
-    """Plugue de energia da fonte (24 pinos, 8 pinos da CPU, SATA do HD).
-    Sem sprite 3D: é desenhado como um plugue + fio curvo direto no código."""
-
-    def __init__(self, cable_id, label, origin, target_pos, color, depends_on=()):
-        self.id = cable_id
-        self.label = label
-        self.origin = list(origin)  # onde o plugue "mora" quando solto, perto da fonte
-        self.target_pos = target_pos  # ponto de encaixe (placa ou outra peça)
-        self.color = color
-        self.depends_on = depends_on  # kinds que precisam estar instalados antes de poder ligar
-        self.pos = list(origin)
-        self.connected = False
-        self.dragging = False
-
-    def reset(self):
-        self.pos = list(self.origin)
-        self.connected = False
-        self.dragging = False

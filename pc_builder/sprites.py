@@ -86,15 +86,21 @@ def paint_hdd_bay(surf, w, h):
     paint_bay_panel(surf, w, h, rnd_seed=51)
 
 
+def paint_ssd_bay(surf, w, h):
+    paint_bay_panel(surf, w, h, rnd_seed=53)
+
+
 def paint_psu_bay(surf, w, h):
     paint_bay_panel(surf, w, h, rnd_seed=52)
 
 
 def build_sprites(width, height):
     """Gera (uma vez) os sprites pixel art que não vêm de assets/frames/:
-    a mesa de fundo e as baias de HD/Fonte."""
+    a mesa de fundo e as baias de HD/SSD/Fonte (SSD aqui é SATA, igual o HD —
+    entra numa baia, não num slot M.2 da placa)."""
     return {
         "desk": make_sprite(width // SCALE, height // SCALE, paint_desk),
         "hdd_bay": make_sprite(40, 32, paint_hdd_bay),
+        "ssd_bay": make_sprite(34, 24, paint_ssd_bay),
         "psu_bay": make_sprite(40, 40, paint_psu_bay),
     }
