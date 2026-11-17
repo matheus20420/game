@@ -1,10 +1,17 @@
-"""Cena de montagem: arrastar CPU, RAM, SSD, HDD e PSU até os encaixes da
-placa-mãe, abrindo as travas (CPU e RAM) antes de encaixar."""
+"""Cena de montagem: arrastar CPU, Cooler, RAM, GPU, SSD, HD e Fonte até os
+encaixes da placa-mãe (ou as baias do gabinete), abrindo as travas (CPU e
+RAM) antes de encaixar. Cada peça pode ser girada (Q/E ou roda do mouse)
+enquanto está sendo arrastada, e só encaixa alinhada com o encaixe."""
+
+import os
 
 import pygame
 
 from entities import Latch, Part, Slot
+from pc_sprites import SpriteLibrary
 from sprites import build_sprites
+
+FRAMES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "frames")
 
 TEXT_COLOR = (230, 230, 230)
 MSG_COLOR = (255, 255, 150)
@@ -13,10 +20,47 @@ ACCEPT_TINT = (60, 200, 90, 90)
 REJECT_TINT = (200, 60, 60, 90)
 
 POP_DURATION = 0.14
-BOARD_POS = (60, 50)
-BOARD_SIZE = (380, 450)
-BAY_POS = (520, 60)
-TRAY_Y = 600
+ORIENTATION_TOLERANCE = 5.0  # graus de folga pra aceitar o encaixe
+ROTATE_STEP = 22.5  # mesmo passo dos quadros renderizados (16 giros)
+TRAY_ICON_PX = 110  # tamanho fixo do ícone na bandeja (a escala real varia muito: GPU é quase do tamanho da placa)
+
+# Ajuste artístico sobre a escala "real" (px_por_mm): o cooler e a GPU do
+# pacote são peças de verdade enormes perto da placa (um cooler torre cobre
+# RAM, uma GPU passa da borda) — sem um gabinete por trás pra dar contexto,
+# isso cobre os outros encaixes. Encolhe só o suficiente pra caber na cena.
+ART_SCALE_FIX = {
+    "cooler": 0.46,
+    "placa_de_video": 0.76,
+    "ssd": 0.8,
+}
+
+BOARD_POS = (50, 40)
+BOARD_DISPLAY = 560  # tamanho (px) do quadro da placa-mãe na tela
+BAY_POS = (900, 110)
+BAY_GAP = 190
+TRAY_POS = (1080, 90)
+TRAY_COLS = 2
+TRAY_DX = 150
+TRAY_DY = 155
+
+# kind -> nome na biblioteca de sprites, yaw ao encaixar certo, rótulo.
+# Trava e dependência de cada encaixe são bem específicas (onde fica, com
+# que outro encaixe se parece) e continuam montadas à mão em _build_layout.
+PART_DEFS = {
+    "CPU": dict(lib="processador", install_yaw=0.0, label="CPU"),
+    "COOLER": dict(lib="cooler", install_yaw=0.0, label="Cooler"),
+    "RAM": dict(lib="memoria_ram", install_yaw=90.0, label="RAM"),
+    "GPU": dict(lib="placa_de_video", install_yaw=0.0, label="GPU"),
+    "SSD": dict(lib="ssd", install_yaw=0.0, label="SSD"),
+    "HDD": dict(lib="hd", install_yaw=0.0, label="HD"),
+    "PSU": dict(lib="fonte", install_yaw=0.0, label="Fonte"),
+}
+TRAY_ORDER = ["CPU", "COOLER", "RAM", "GPU", "SSD", "HDD", "PSU"]
+
+
+def angle_diff(a, b):
+    d = abs((a - b) % 360.0)
+    return min(d, 360.0 - d)
 
 
 class BuildScene:
@@ -26,66 +70,93 @@ class BuildScene:
         self.font_small = pygame.font.SysFont("Arial", 15)
 
         width, height = pygame.display.get_surface().get_size()
-        self.sprites = build_sprites(width, height)
+        self.bg_sprites = build_sprites(width, height)
+        self.lib = SpriteLibrary(FRAMES_DIR)
+        self.board_sprite = self.lib.get("placa_mae")
+
+        self.world_scale = BOARD_DISPLAY / self.board_sprite.size
+        self.board_center = (
+            BOARD_POS[0] + BOARD_DISPLAY / 2,
+            BOARD_POS[1] + BOARD_DISPLAY / 2,
+        )
+
+        self.held = None
+        self.drag_offset = (0, 0)
         self._build_layout()
 
-        self.dragging_part = None
         self.message = (
-            "Abra as travas (CPU e RAM) antes de encaixar. Arraste cada peça "
-            "até o slot certo. R = reiniciar."
+            "Abra as travas (CPU e RAM) antes de encaixar. Arraste, gire com "
+            "Q/E (ou roda do mouse) pra alinhar, e solte no encaixe certo."
         )
+
+    # --- geometria da placa, em coordenadas de tela -----------------------
+
+    def scale_for(self, lib_name):
+        scale = self.world_scale * (self.board_sprite.px_per_mm / self.lib.get(lib_name).px_per_mm)
+        return scale * ART_SCALE_FIX.get(lib_name, 1.0)
+
+    def anchor_rect(self, key):
+        a = self.board_sprite.anchors[key]
+        x = BOARD_POS[0] + a["x"] * self.world_scale
+        y = BOARD_POS[1] + a["y"] * self.world_scale
+        w = a["w"] * self.world_scale
+        h = a["h"] * self.world_scale
+        return pygame.Rect(round(x), round(y), round(w), round(h))
+
+    def part_image(self, part):
+        scale = part.scale if (part.dragging or part.locked) else part.tray_scale
+        return self.lib.get(part.lib_name).frame(part.yaw, part.pitch, scale)
+
+    def part_rect(self, part):
+        return self.part_image(part).get_rect(center=part.pos)
+
+    def part_hit(self, part, pos):
+        """Teste de clique por pixel (não só a caixa): os quadros têm bastante
+        margem transparente ao redor da peça, principalmente nas giradas."""
+        img = self.part_image(part)
+        rect = img.get_rect(center=part.pos)
+        if not rect.collidepoint(pos):
+            return False
+        lx, ly = int(pos[0] - rect.x), int(pos[1] - rect.y)
+        return img.get_at((lx, ly)).a > 40
+
+    # --- layout -------------------------------------------------------
 
     def _build_layout(self):
-        s = self.sprites
-        bx, by = BOARD_POS
-        board_rect = pygame.Rect(bx, by, *BOARD_SIZE)
+        cpu_rect = self.anchor_rect("soquete_cpu")
+        cpu_latch = Latch(pygame.Rect(cpu_rect.right - 16, cpu_rect.bottom - 12, 36, 28))
+        cpu_slot = Slot("CPU", cpu_rect, needs_latch=True, latch=cpu_latch, label="CPU")
+        cooler_slot = Slot("COOLER", cpu_rect.inflate(24, 24), depends_on="CPU", label="Cooler")
 
-        # Posições relativas à arte da placa (board.png): ali já aparecem
-        # desenhados o soquete da CPU, os slots de RAM e o M.2 (SSD), então
-        # esses três "encaixes" não têm sprite próprio — só a área de
-        # colisão, com destaque verde/vermelho ao arrastar uma peça por cima.
-        cpu_socket_rect = pygame.Rect(bx + 166, by + 90, 78, 81)
-        cpu_lever = Latch(
-            pygame.Rect(cpu_socket_rect.right + 4, cpu_socket_rect.centery - 9, 60, 18),
-            s["cpu_lever"],
-        )
-        cpu_slot = Slot(
-            "CPU", cpu_socket_rect, s["cpu_socket"], needs_latch=True, latch=cpu_lever,
-            label="CPU", draw_base=False,
-        )
+        ram_rect = self.anchor_rect("slot_ram_1")
+        ram_latch = Latch(pygame.Rect(ram_rect.x - 26, ram_rect.centery - 14, 22, 28))
+        ram_slot = Slot("RAM", ram_rect, needs_latch=True, latch=ram_latch, label="RAM")
 
-        ram_socket_rect = pygame.Rect(bx + 279, by + 29, 55, 215)
-        ram_latch = Latch(
-            pygame.Rect(ram_socket_rect.x - 6, ram_socket_rect.bottom + 4, ram_socket_rect.width + 12, 18),
-            s["latch"],
-        )
-        ram_slot = Slot(
-            "RAM", ram_socket_rect, s["ram_socket"], needs_latch=True, latch=ram_latch,
-            label="RAM", draw_base=False,
-        )
+        gpu_slot = Slot("GPU", self.anchor_rect("pcie_x16_1"), label="GPU")
+        ssd_slot = Slot("SSD", self.anchor_rect("m2_1"), label="SSD")
 
-        ssd_slot_rect = pygame.Rect(bx + 68, by + 230, 176, 29)
-        ssd_slot = Slot("SSD", ssd_slot_rect, s["ssd_slot"], needs_latch=False, label="SSD", draw_base=False)
-
+        s = self.bg_sprites
         hdd_bay_rect = s["hdd_bay"].get_rect(topleft=BAY_POS)
-        hdd_slot = Slot("HDD", hdd_bay_rect, s["hdd_bay"], needs_latch=False, label="HD")
+        hdd_slot = Slot("HDD", hdd_bay_rect, label="HD", bg_sprite=s["hdd_bay"])
 
-        hdd_bay_rect = s["hdd_bay"].get_rect(topleft=BAY_POS)
-        hdd_slot = Slot("HDD", hdd_bay_rect, s["hdd_bay"], needs_latch=False, label="HD")
+        psu_bay_rect = s["psu_bay"].get_rect(topleft=(BAY_POS[0], BAY_POS[1] + BAY_GAP))
+        psu_slot = Slot("PSU", psu_bay_rect, label="Fonte", bg_sprite=s["psu_bay"])
 
-        psu_bay_rect = s["psu_bay"].get_rect(topleft=(BAY_POS[0], BAY_POS[1] + 200))
-        psu_slot = Slot("PSU", psu_bay_rect, s["psu_bay"], needs_latch=False, label="Fonte")
+        self.slots = [cpu_slot, cooler_slot, ram_slot, gpu_slot, ssd_slot, hdd_slot, psu_slot]
+        self.latches = [cpu_latch, ram_latch]
 
-        self.board_rect = board_rect
-        self.slots = [cpu_slot, ram_slot, ssd_slot, hdd_slot, psu_slot]
-        self.latches = [cpu_lever, ram_latch]
-        self.parts = [
-            Part("CPU", s["cpu_piece"], (80, TRAY_Y), "CPU"),
-            Part("RAM", s["ram_piece"], (220, TRAY_Y - 20), "RAM"),
-            Part("SSD", s["ssd_piece"], (360, TRAY_Y + 40), "SSD"),
-            Part("HDD", s["hdd_piece"], (580, TRAY_Y), "HD"),
-            Part("PSU", s["psu_piece"], (800, TRAY_Y), "Fonte"),
-        ]
+        self.parts = []
+        for i, kind in enumerate(TRAY_ORDER):
+            d = PART_DEFS[kind]
+            pos = (
+                TRAY_POS[0] + (i % TRAY_COLS) * TRAY_DX,
+                TRAY_POS[1] + (i // TRAY_COLS) * TRAY_DY,
+            )
+            tray_scale = TRAY_ICON_PX / self.lib.get(d["lib"]).size
+            self.parts.append(Part(
+                kind, d["lib"], pos, d["label"], self.scale_for(d["lib"]), tray_scale,
+                install_yaw=d["install_yaw"],
+            ))
 
     def reset(self):
         for part in self.parts:
@@ -94,14 +165,10 @@ class BuildScene:
             slot.filled = False
         for latch in self.latches:
             latch.open = False
-        self.dragging_part = None
+        self.held = None
         self.message = "Reiniciado."
 
-    def _find_slot_under(self, part):
-        for slot in self.slots:
-            if slot.kind == part.kind and part.rect.colliderect(slot.rect):
-                return slot
-        return None
+    # --- eventos -------------------------------------------------------
 
     def handle_event(self, event):
         if event.type == pygame.KEYDOWN:
@@ -109,70 +176,95 @@ class BuildScene:
                 self.reset()
             elif event.key == pygame.K_ESCAPE:
                 self.on_back_to_menu()
-        elif event.type == pygame.MOUSEBUTTONDOWN:
+            elif self.held and event.key == pygame.K_q:
+                self.held.yaw -= ROTATE_STEP
+            elif self.held and event.key == pygame.K_e:
+                self.held.yaw += ROTATE_STEP
+        elif event.type == pygame.MOUSEWHEEL and self.held:
+            self.held.yaw += ROTATE_STEP * event.y
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             mx, my = event.pos
             clicked_latch = False
             for latch in self.latches:
                 if latch.rect.collidepoint(mx, my):
                     latch.toggle()
-                    self.message = "Trava/alavanca aberta." if latch.open else "Trava/alavanca fechada."
+                    self.message = "Trava aberta." if latch.open else "Trava fechada."
                     clicked_latch = True
                     break
             if not clicked_latch:
                 for part in reversed(self.parts):
-                    if not part.locked and part.rect.collidepoint(mx, my):
-                        self.dragging_part = part
+                    if not part.locked and self.part_hit(part, (mx, my)):
+                        self.held = part
                         part.dragging = True
-                        part.drag_offset = (part.rect.x - mx, part.rect.y - my)
+                        self.drag_offset = (part.pos[0] - mx, part.pos[1] - my)
                         break
-        elif event.type == pygame.MOUSEBUTTONUP:
-            if self.dragging_part:
-                part = self.dragging_part
-                part.dragging = False
-                slot = self._find_slot_under(part)
-                if slot and slot.can_accept(part):
-                    part.rect.center = slot.rect.center
-                    part.locked = True
-                    part.pop_timer = POP_DURATION
-                    slot.filled = True
-                    if slot.needs_latch and slot.latch:
-                        slot.latch.open = False
-                    self.message = f"{part.label} instalado!"
-                    if all(s.filled for s in self.slots):
-                        self.message = "PC montado! Todas as peças instaladas."
-                else:
-                    part.rect.topleft = part.start_pos
-                self.dragging_part = None
-        elif event.type == pygame.MOUSEMOTION:
-            if self.dragging_part:
-                mx, my = event.pos
-                self.dragging_part.rect.x = mx + self.dragging_part.drag_offset[0]
-                self.dragging_part.rect.y = my + self.dragging_part.drag_offset[1]
+        elif event.type == pygame.MOUSEBUTTONUP and event.button == 1 and self.held:
+            part = self.held
+            part.dragging = False
+            self.held = None
+            self._drop(part)
+        elif event.type == pygame.MOUSEMOTION and self.held:
+            mx, my = event.pos
+            self.held.pos = [mx + self.drag_offset[0], my + self.drag_offset[1]]
+
+    def _installed_kinds(self):
+        return {p.kind for p in self.parts if p.locked}
+
+    def _drop(self, part):
+        part_rect = self.part_rect(part)
+        for slot in self.slots:
+            if slot.kind != part.kind or slot.filled:
+                continue
+            if not part_rect.colliderect(slot.rect):
+                continue
+            if not slot.can_accept(part, self._installed_kinds()):
+                continue
+            if angle_diff(part.yaw, part.install_yaw) > ORIENTATION_TOLERANCE:
+                self.message = f"{part.label}: gire com Q/E pra alinhar antes de encaixar."
+                part.reset()
+                return
+            part.pos = list(slot.rect.center)
+            part.yaw = part.install_yaw
+            part.pitch = part.install_pitch
+            part.locked = True
+            part.pop_timer = POP_DURATION
+            slot.filled = True
+            if slot.needs_latch and slot.latch:
+                slot.latch.open = False
+            self.message = f"{part.label} instalado!"
+            if all(s.filled for s in self.slots):
+                self.message = "PC montado! Todas as peças instaladas."
+            return
+        part.reset()
 
     def update(self, dt):
         for part in self.parts:
             if part.pop_timer > 0:
                 part.pop_timer = max(0.0, part.pop_timer - dt)
 
-    def draw(self, surface):
-        surface.blit(self.sprites["desk"], (0, 0))
-        surface.blit(self.sprites["board"], self.board_rect.topleft)
+    # --- desenho ---------------------------------------------------------
 
+    def draw(self, surface):
+        surface.blit(self.bg_sprites["desk"], (0, 0))
+
+        board_img = self.board_sprite.frame(0, 90, self.world_scale)
+        surface.blit(board_img, board_img.get_rect(center=self.board_center))
+
+        installed_kinds = self._installed_kinds()
         for slot in self.slots:
-            dragging = self.dragging_part
-            over = dragging is not None and dragging.kind == slot.kind and dragging.rect.colliderect(slot.rect)
-            would_accept = over and slot.can_accept(dragging)
+            over = (
+                self.held is not None
+                and self.held.kind == slot.kind
+                and self.part_rect(self.held).colliderect(slot.rect)
+            )
+            would_accept = over and slot.can_accept(self.held, installed_kinds)
             would_reject = over and not would_accept
 
-            if slot.draw_base:
-                img = slot.sprite.copy()
-                if would_accept:
+            if slot.bg_sprite is not None:
+                img = slot.bg_sprite.copy()
+                if would_accept or would_reject:
                     tint = pygame.Surface(img.get_size(), pygame.SRCALPHA)
-                    tint.fill(ACCEPT_TINT)
-                    img.blit(tint, (0, 0))
-                elif would_reject:
-                    tint = pygame.Surface(img.get_size(), pygame.SRCALPHA)
-                    tint.fill(REJECT_TINT)
+                    tint.fill(ACCEPT_TINT if would_accept else REJECT_TINT)
                     img.blit(tint, (0, 0))
                 surface.blit(img, slot.rect.topleft)
             elif would_accept or would_reject:
@@ -180,29 +272,34 @@ class BuildScene:
                 tint.fill(ACCEPT_TINT if would_accept else REJECT_TINT)
                 surface.blit(tint, slot.rect.topleft)
 
-            label_surf = self.font_small.render(slot.label, True, (220, 220, 220))
-            surface.blit(label_surf, (slot.rect.centerx - label_surf.get_width() // 2, slot.rect.top - 18))
+            if slot.kind != "COOLER":  # mesmo lugar do slot de CPU, dispensa rótulo próprio
+                label_surf = self.font_small.render(slot.label, True, (220, 220, 220))
+                surface.blit(label_surf, (slot.rect.centerx - label_surf.get_width() // 2, slot.rect.top - 18))
 
         for latch in self.latches:
             latch.draw(surface)
 
-        for part in self.parts:
-            if part is self.dragging_part:
+        order = sorted(self.parts, key=lambda p: (p is self.held, p.kind == "COOLER"))
+        for part in order:
+            if part is self.held:
                 continue
-            img = part.sprite
-            r = part.rect
+            img = self.part_image(part)
+            rect = img.get_rect(center=part.pos)
             if part.pop_timer > 0:
                 t = part.pop_timer / POP_DURATION
-                scale = 1.0 + 0.18 * (1.0 - abs(t - 0.5) * 2)
-                img = pygame.transform.scale(part.sprite, (int(part.rect.width * scale), int(part.rect.height * scale)))
-                r = img.get_rect(center=part.rect.center)
-            surface.blit(img, r.topleft)
+                bump = 1.0 + 0.18 * (1.0 - abs(t - 0.5) * 2)
+                size = (max(1, int(rect.width * bump)), max(1, int(rect.height * bump)))
+                img = pygame.transform.smoothscale(img, size)
+                rect = img.get_rect(center=part.pos)
+            surface.blit(img, rect.topleft)
             if not part.locked:
                 label_surf = self.font_small.render(part.label, True, (200, 200, 200))
-                surface.blit(label_surf, (part.rect.centerx - label_surf.get_width() // 2, part.rect.bottom + 2))
+                surface.blit(label_surf, (rect.centerx - label_surf.get_width() // 2, rect.bottom + 2))
 
-        if self.dragging_part:
-            surface.blit(self.dragging_part.sprite, self.dragging_part.rect.topleft)
+        if self.held:
+            img = self.part_image(self.held)
+            rect = img.get_rect(center=self.held.pos)
+            surface.blit(img, rect.topleft)
 
         height = surface.get_height()
         installed = sum(1 for s in self.slots if s.filled)
@@ -210,5 +307,6 @@ class BuildScene:
         surface.blit(self.font.render(status, True, TEXT_COLOR), (20, height - 60))
         surface.blit(self.font.render(self.message, True, MSG_COLOR), (20, height - 34))
         surface.blit(
-            self.font_small.render("R = reiniciar | ESC = voltar ao menu", True, HINT_COLOR), (20, 20)
+            self.font_small.render("Q/E ou roda do mouse = girar | R = reiniciar | ESC = voltar ao menu", True, HINT_COLOR),
+            (20, 20),
         )

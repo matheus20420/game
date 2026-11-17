@@ -34,3 +34,7 @@ crashlytics-build.properties
 
 # macOS
 .DS_Store
+
+# Python (pc_builder/)
+__pycache__/
+*.pyc

@@ -1,65 +1,80 @@
-"""Modelo de jogo da cena de montagem: travas, slots da placa e peças
-arrastáveis."""
+"""Modelo de jogo da cena de montagem: travas, slots da placa/gabinete e
+peças arrastáveis com sprite 3D (giram com Q/E enquanto são arrastadas)."""
 
 import pygame
 
 
 class Latch:
-    def __init__(self, rect, sprite):
+    """Trava de um encaixe (CPU/RAM). Sem sprite próprio: o clipe já está
+    desenhado na arte da placa, então isso só guarda o estado (aberta/
+    fechada) e desenha uma luz indicadora sobre o clipe real."""
+
+    def __init__(self, rect):
         self.rect = rect
-        self.sprite = sprite
         self.open = False
 
     def toggle(self):
         self.open = not self.open
 
     def draw(self, surf):
-        img = self.sprite
-        if self.open:
-            img = pygame.transform.rotate(self.sprite, -35)
-        r = img.get_rect(center=self.rect.center)
-        surf.blit(img, r.topleft)
+        color = (90, 230, 120) if self.open else (230, 150, 60)
+        pygame.draw.circle(surf, (18, 18, 22), self.rect.center, 9)
+        pygame.draw.circle(surf, color, self.rect.center, 6)
 
 
 class Slot:
-    def __init__(self, kind, rect, sprite, needs_latch=False, latch=None, label="", draw_base=True):
+    def __init__(self, kind, rect, needs_latch=False, latch=None, label="",
+                 depends_on=None, bg_sprite=None):
         self.kind = kind
         self.rect = rect
-        self.sprite = sprite
         self.needs_latch = needs_latch
         self.latch = latch
         self.filled = False
         self.label = label
-        self.latch = latch
-        self.filled = False
-        self.label = label
-        # Falso quando o encaixe já aparece desenhado na arte da placa (CPU,
-        # RAM, SSD) — nesse caso não desenhamos um sprite de slot por cima,
-        # só o destaque verde/vermelho ao arrastar uma peça por cima.
-        self.draw_base = draw_base
+        # Kind que precisa estar instalado antes deste (ex.: Cooler exige CPU).
+        self.depends_on = depends_on
+        # Painel de fundo (pixel art) pra encaixes que não têm arte própria
+        # na placa, como as baias de HD/Fonte. None quando o encaixe já
+        # aparece desenhado na arte da placa (CPU, RAM, GPU, SSD).
+        self.bg_sprite = bg_sprite
 
-    def can_accept(self, part):
+    def can_accept(self, part, installed_kinds):
         if self.filled or part.kind != self.kind:
             return False
         if self.needs_latch and not (self.latch and self.latch.open):
+            return False
+        if self.depends_on and self.depends_on not in installed_kinds:
             return False
         return True
 
 
 class Part:
-    def __init__(self, kind, sprite, start_pos, label):
+    """Peça arrastável carregada da biblioteca de sprites 3D (pc_sprites).
+    `pos` é sempre o centro da peça, pra girar sem "pular" na tela."""
+
+    TRAY_PITCH = 30.0  # inclinação "de vitrine" enquanto não está instalada
+
+    def __init__(self, kind, lib_name, start_pos, label, scale, tray_scale, install_yaw=0.0, install_pitch=90.0):
         self.kind = kind
-        self.sprite = sprite
-        self.rect = sprite.get_rect(topleft=start_pos)
-        self.start_pos = start_pos
+        self.lib_name = lib_name
+        self.label = label
+        self.scale = scale  # escala "de verdade" (proporção real com a placa), usada ao segurar/instalar
+        self.tray_scale = tray_scale  # escala fixa, só pro ícone na bandeja (senão GPU não cabe do lado de uma RAM)
+        self.install_yaw = install_yaw
+        self.install_pitch = install_pitch
+        self.tray_yaw = 45.0
+        self.yaw = self.tray_yaw
+        self.pitch = self.TRAY_PITCH
+        self.pos = list(start_pos)
+        self.start_pos = list(start_pos)
         self.locked = False
         self.dragging = False
-        self.drag_offset = (0, 0)
         self.pop_timer = 0.0
-        self.label = label
 
     def reset(self):
-        self.rect.topleft = self.start_pos
+        self.pos = list(self.start_pos)
+        self.yaw = self.tray_yaw
+        self.pitch = self.TRAY_PITCH
         self.locked = False
         self.dragging = False
         self.pop_timer = 0.0
