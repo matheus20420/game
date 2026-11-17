@@ -23,12 +23,12 @@ class Latch:
 
 
 class Slot:
-    def __init__(self, kind, rect, needs_latch=False, latch=None, label="",
-                 depends_on=None, bg_sprite=None):
+    def __init__(self, kind, rect, latches=None, label="", depends_on=None, bg_sprite=None):
         self.kind = kind
         self.rect = rect
-        self.needs_latch = needs_latch
-        self.latch = latch
+        # Travas que precisam estar TODAS abertas antes de aceitar a peça
+        # (a RAM tem uma em cada ponta do slot, não só uma).
+        self.latches = latches or []
         self.filled = False
         self.label = label
         # Kind que precisa estar instalado antes deste (ex.: Cooler exige CPU).
@@ -41,7 +41,7 @@ class Slot:
     def can_accept(self, part, installed_kinds):
         if self.filled or part.kind != self.kind:
             return False
-        if self.needs_latch and not (self.latch and self.latch.open):
+        if self.latches and not all(latch.open for latch in self.latches):
             return False
         if self.depends_on and self.depends_on not in installed_kinds:
             return False
@@ -78,3 +78,24 @@ class Part:
         self.locked = False
         self.dragging = False
         self.pop_timer = 0.0
+
+
+class Cable:
+    """Plugue de energia da fonte (24 pinos, 8 pinos da CPU, SATA do HD).
+    Sem sprite 3D: é desenhado como um plugue + fio curvo direto no código."""
+
+    def __init__(self, cable_id, label, origin, target_pos, color, depends_on=()):
+        self.id = cable_id
+        self.label = label
+        self.origin = list(origin)  # onde o plugue "mora" quando solto, perto da fonte
+        self.target_pos = target_pos  # ponto de encaixe (placa ou outra peça)
+        self.color = color
+        self.depends_on = depends_on  # kinds que precisam estar instalados antes de poder ligar
+        self.pos = list(origin)
+        self.connected = False
+        self.dragging = False
+
+    def reset(self):
+        self.pos = list(self.origin)
+        self.connected = False
+        self.dragging = False
