@@ -1,16 +1,22 @@
 """Cena de montagem: o PC do cliente já chega montado (CPU, Cooler, RAM,
-GPU, SSD, HD e Fonte, cada um no seu encaixe da placa-mãe ou baia do
-gabinete). Clique numa peça instalada pra tirar ela (quem depende dela sai
-junto, tipo o Cooler da CPU); arraste uma peça solta até um encaixe pra
-encaixar — ela só entra alinhada (gire com Q/E ou roda do mouse) e com as
-travas certas abertas (CPU e RAM). Uma peça largada fora de um encaixe fica
-exatamente onde foi solta, sem voltar sozinha pra lugar nenhum.
+GPU, SSD e/ou HD, Fonte, cada um no seu encaixe da placa-mãe ou baia do
+gabinete — o HD é opcional, o cliente pode ter vindo só com SSD). Clique
+numa peça instalada pra tirar ela (quem depende dela sai junto, tipo o
+Cooler da CPU); arraste uma peça solta até um encaixe pra encaixar — ela só
+entra alinhada (gire com Q/E ou roda do mouse) e com as travas certas
+abertas (CPU e RAM). Uma peça largada fora de um encaixe fica exatamente
+onde foi solta, sem voltar sozinha pra lugar nenhum.
 
 Toda partida sorteia uma peça "com defeito de fábrica": quando aperta
 LIGAR PC com tudo montado, se a peça com defeito ainda não foi trocada, o PC
 não liga — mostra um padrão de bipes (curto/longo) em vez de ligar. O
 jogador confere o manual (livro de bipes) pra descobrir qual peça é, compra
-uma nova na lojinha e tenta ligar de novo."""
+uma nova na lojinha e tenta ligar de novo.
+
+RAM, GPU, SSD, HD e Fonte vêm em vários modelos (a lojinha agora tem uma
+aba por categoria) — cada um com um consumo (ou, no caso da Fonte, uma
+capacidade) diferente. Se o consumo total passar da capacidade da fonte
+instalada, ela queima: precisa comprar uma mais forte."""
 
 import math
 import os
@@ -42,6 +48,7 @@ ART_SCALE_FIX = {
     "cooler": 0.46,
     "placa_de_video": 0.76,
     "ssd": 0.8,
+    "ssd_m2": 0.8,
 }
 
 BOARD_POS = (50, 40)
@@ -49,44 +56,203 @@ BOARD_DISPLAY = 560  # tamanho (px) do quadro da placa-mãe na tela
 BAY_POS = (900, 80)
 BAY_GAP = 22
 # Onde uma peça comprada chega (e onde cada Part "nasce" antes do layout
-# instalar tudo): um cantinho vazio da mesa. Só um ponto — as peças agora
-# sempre desenham em escala real (não tem mais ícone pequeno de bandeja), e
-# uma GPU ou Fonte em escala real não cabe numa grade apertada sem invadir
-# o vizinho.
+# instalar tudo): um cantinho vazio da mesa. Só um ponto — as peças sempre
+# desenham em escala real (não tem ícone pequeno de bandeja), e uma GPU ou
+# Fonte em escala real não cabe numa grade apertada sem invadir o vizinho.
 DELIVERY_POS = (700, 690)
 
 FAN_SPIN_SPEED = 480.0  # graus/segundo do desenho da ventoinha (giro suave, não travado em 22.5°)
 GLOW_COLOR = (130, 225, 255)
 
-# kind -> nome na biblioteca de sprites, yaw ao encaixar certo, rótulo.
-# Trava e dependência de cada encaixe são bem específicas (onde fica, com
-# que outro encaixe se parece) e continuam montadas à mão em _build_layout.
-PART_DEFS = {
-    "CPU": dict(lib="processador", install_yaw=0.0, label="CPU"),
-    "COOLER": dict(lib="cooler", install_yaw=0.0, label="Cooler"),
-    "RAM": dict(lib="memoria_ram", install_yaw=90.0, label="RAM"),
-    "GPU": dict(lib="placa_de_video", install_yaw=0.0, label="GPU"),
-    "SSD": dict(lib="ssd", install_yaw=0.0, label="SSD"),
-    "HDD": dict(lib="hd", install_yaw=0.0, label="HD"),
-    "PSU": dict(lib="fonte", install_yaw=0.0, label="Fonte"),
+# Cada categoria tem um sprite "padrão", mas algumas (RAM, GPU, Cooler,
+# Fonte) agora têm também uma versão "básica" com arte própria — o modelo
+# escolhido (CATEGORY_VARIANTS) pode trazer um "lib" próprio que troca o
+# sprite usado; sem isso, cai no padrão da categoria (CATEGORY_LIB). Todas
+# encaixam no mesmo ângulo dentro da categoria.
+CATEGORY_LIB = {
+    "PLACA": "placa_mae", "CPU": "processador", "COOLER": "cooler", "RAM": "memoria_ram",
+    "GPU": "placa_de_video", "SSD": "ssd", "SSD_M2": "ssd_m2", "HDD": "hd", "PSU": "fonte",
 }
-PART_ORDER = ["CPU", "COOLER", "RAM", "GPU", "SSD", "HDD", "PSU"]
+CATEGORY_INSTALL_YAW = {
+    "CPU": 0.0, "COOLER": 0.0, "RAM": 90.0, "GPU": 0.0,
+    "SSD": 0.0, "SSD_M2": 0.0, "HDD": 0.0, "PSU": 0.0,
+}
+CATEGORY_LABEL = {
+    "PLACA": "Placa-mãe", "CPU": "CPU", "COOLER": "Cooler", "RAM": "RAM", "GPU": "GPU",
+    "SSD": "SSD", "SSD_M2": "SSD M.2", "HDD": "HD", "PSU": "Fonte", "OS": "Sistema",
+}
+# Categorias com encaixe físico na bancada (arrastáveis). "PLACA" e "OS" não
+# são peças soltas: a placa É a bancada de fundo, e o SO é só software — os
+# dois trocam/instalam na hora, sem precisar arrastar nada.
+PART_ORDER = ["CPU", "COOLER", "RAM", "GPU", "SSD", "SSD_M2", "HDD", "PSU"]
+# Ordem das abas da lojinha (inclui placa-mãe e sistema operacional).
+MARKET_TABS = ["PLACA", "CPU", "COOLER", "RAM", "GPU", "SSD", "SSD_M2", "HDD", "PSU", "OS"]
+MANUAL_ORDER = [k for k in MARKET_TABS if k != "OS"]  # SO não quebra, não tem bipe
+# Rótulos mais curtos só pra caber nas abas (10 abas, pouco espaço cada).
+MARKET_TAB_LABEL = {"PLACA": "Placa", "SSD_M2": "M.2", "OS": "SO"}
+# Encaixes sempre obrigatórios pra ligar. Armazenamento é à parte: o PC
+# aceita qualquer combinação de SSD/SSD M.2/HD, contanto que não sejam
+# todos vazios ao mesmo tempo.
+REQUIRED_KINDS = ("CPU", "COOLER", "RAM", "GPU", "PSU")
+STORAGE_KINDS = ("SSD", "SSD_M2", "HDD")
+
+# Soquetes da placa-mãe: cada um aceita só os processadores da sua família.
+SOCKET_LABEL = {"C": "Soquete C", "R": "Soquete R", "T": "Soquete T"}
+
+# Modelos de placa-mãe — agora cada um com arte 3D própria (vieram num
+# pacote novo: a mesma placa "C" de sempre, uma "R" com visual de soquete
+# quadrado e 2 PCIe x1 a mais, e uma "T" (estilo HEDT) com 8 slots de RAM e
+# 4 PCIe x16 — mesmo só usando 1 de cada aqui, igual as outras placas.
+PLACA_VARIANTS = [
+    dict(id="board_c", label="GM Board C", lib="placa_mae", socket="C", price=250.0, detail="Soquete C"),
+    dict(id="board_r", label="GM Board R", lib="placa_mae_amd_am4", socket="R", price=280.0, detail="Soquete R"),
+    dict(id="board_t", label="GM Board T", lib="placa_mae_amd_trx40", socket="T", price=520.0, detail="Soquete T (HEDT)"),
+]
+
+# Modelos de cada categoria. "power_w" é o consumo (W) — menos pra Fonte, que
+# é a capacidade que ela FORNECE. Nomes fictícios (GAMING MASTER), mas a
+# escala de cada categoria é inspirada numa linha real (Celeron→Xeon,
+# Athlon/Ryzen→Threadripper, GTX 1030→1080 Ti etc.) sem usar marca de
+# terceiro. Os dois soquetes de CPU (C e R) não têm arte 3D própria — é o
+# mesmo processador renderizado, só muda rótulo/consumo/soquete.
+CPU_VARIANTS = [
+    # Soquete C (linha inspirada em Celeron→Xeon)
+    dict(id="cpu_lite", label="GM Lite", socket="C", power_w=46, score=8, price=70.0, detail="Soquete C · 46W"),
+    dict(id="cpu_basic", label="GM Basic", socket="C", power_w=58, score=12, price=90.0, detail="Soquete C · 58W"),
+    dict(id="cpu_duo", label="GM Duo", socket="C", power_w=65, score=16, price=110.0, detail="Soquete C · 65W"),
+    dict(id="cpu_quad", label="GM Quad", socket="C", power_w=95, score=24, price=140.0, detail="Soquete C · 95W"),
+    dict(id="cpu_core3", label="GM Core 3", socket="C", power_w=65, score=30, price=180.0, detail="Soquete C · 65W"),
+    dict(id="cpu_core5", label="GM Core 5", socket="C", power_w=105, score=48, price=250.0, detail="Soquete C · 105W"),
+    dict(id="cpu_core7", label="GM Core 7", socket="C", power_w=125, score=65, price=380.0, detail="Soquete C · 125W"),
+    dict(id="cpu_core9", label="GM Core 9", socket="C", power_w=165, score=80, price=560.0, detail="Soquete C · 165W"),
+    dict(id="cpu_proserver", label="GM Pro Server", socket="C", power_w=205, score=85, price=720.0, detail="Soquete C · 205W"),
+    # Soquete R (linha inspirada em Athlon/Ryzen→Threadripper)
+    dict(id="cpu_starter", label="GM Starter", socket="R", power_w=65, score=18, price=100.0, detail="Soquete R · 65W"),
+    dict(id="cpu_red3", label="GM Red 3", socket="R", power_w=65, score=28, price=170.0, detail="Soquete R · 65W"),
+    dict(id="cpu_red5", label="GM Red 5", socket="R", power_w=105, score=46, price=260.0, detail="Soquete R · 105W"),
+    dict(id="cpu_red7", label="GM Red 7", socket="R", power_w=142, score=62, price=400.0, detail="Soquete R · 142W"),
+    dict(id="cpu_red9", label="GM Red 9", socket="R", power_w=170, score=78, price=580.0, detail="Soquete R · 170W"),
+    # Soquete T (HEDT — só encaixa na GM Board T)
+    dict(id="cpu_titan_hedt", label="GM Titan HEDT", socket="T", power_w=350, score=98, price=1400.0, detail="Soquete T · 350W"),
+]
+COOLER_VARIANTS = [
+    dict(id="cooler_box", label="GM Cooler Box", lib="cooler_box", power_w=6, price=35.0, detail="básico · 6W"),
+    dict(id="cooler_tower", label="GM Cooler Tower", lib="cooler", power_w=12, price=70.0, detail="torre · 12W"),
+]
+RAM_VARIANTS = [
+    dict(id="ram2", label="GM 2GB", lib="memoria_ram_basica", gb=2, power_w=4, price=40.0, detail="consumo 4W"),
+    dict(id="ram4", label="GM 4GB", lib="memoria_ram_basica", gb=4, power_w=6, price=60.0, detail="consumo 6W"),
+    dict(id="ram8", label="GM 8GB", lib="memoria_ram", gb=8, power_w=8, price=95.0, detail="consumo 8W"),
+    dict(id="ram16", label="GM 16GB", lib="memoria_ram", gb=16, power_w=12, price=160.0, detail="consumo 12W"),
+]
+GPU_VARIANTS = [
+    dict(id="gt30", label="GM GT 30", lib="placa_de_video_basica", power_w=50, score=10, price=150.0, detail="entrada · 50W"),
+    dict(id="gts50", label="GM GTS 50", lib="placa_de_video_basica", power_w=75, score=20, price=210.0, detail="básica · 75W"),
+    dict(id="gts50ti", label="GM GTS 50 Ti", lib="placa_de_video_basica", power_w=90, score=25, price=250.0, detail="básica+ · 90W"),
+    dict(id="gtx60", label="GM GTX 60", lib="placa_de_video", power_w=120, score=35, price=320.0, detail="intermediária · 120W"),
+    dict(id="gtx60ti", label="GM GTX 60 Ti", lib="placa_de_video", power_w=140, score=42, price=370.0, detail="intermediária+ · 140W"),
+    dict(id="gtx70", label="GM GTX 70", lib="placa_de_video", power_w=170, score=55, price=460.0, detail="avançada · 170W"),
+    dict(id="gtx70ti", label="GM GTX 70 Ti", lib="placa_de_video", power_w=200, score=63, price=540.0, detail="avançada+ · 200W"),
+    dict(id="gtx80", label="GM GTX 80", lib="placa_de_video", power_w=230, score=75, price=650.0, detail="topo de linha · 230W"),
+    dict(id="gtx80ti", label="GM GTX 80 Ti", lib="placa_de_video", power_w=280, score=90, price=820.0, detail="topo de linha+ · 280W"),
+]
+SSD_VARIANTS = [
+    dict(id="ssd128", label="GM SSD 128GB", gb=128, power_w=3, price=90.0, detail="consumo 3W"),
+    dict(id="ssd256", label="GM SSD 256GB", gb=256, power_w=3, price=120.0, detail="consumo 3W"),
+    dict(id="ssd512", label="GM SSD 512GB", gb=512, power_w=4, price=160.0, detail="consumo 4W"),
+    dict(id="ssd1tb", label="GM SSD 1TB", gb=1024, power_w=5, price=230.0, detail="consumo 5W"),
+    dict(id="ssd2tb", label="GM SSD 2TB", gb=2048, power_w=6, price=340.0, detail="consumo 6W"),
+    dict(id="ssd4tb", label="GM SSD 4TB", gb=4096, power_w=7, price=520.0, detail="consumo 7W"),
+]
+# SSD M.2: mesmos tamanhos, mas encaixa direto na placa (slot M.2), não na
+# baia — e tem um preço um pouco maior, igual na vida real.
+SSD_M2_VARIANTS = [
+    dict(id="m2_128", label="GM NVMe 128GB", gb=128, power_w=4, price=110.0, detail="consumo 4W"),
+    dict(id="m2_256", label="GM NVMe 256GB", gb=256, power_w=4, price=145.0, detail="consumo 4W"),
+    dict(id="m2_512", label="GM NVMe 512GB", gb=512, power_w=5, price=195.0, detail="consumo 5W"),
+    dict(id="m2_1tb", label="GM NVMe 1TB", gb=1024, power_w=6, price=280.0, detail="consumo 6W"),
+    dict(id="m2_2tb", label="GM NVMe 2TB", gb=2048, power_w=7, price=410.0, detail="consumo 7W"),
+    dict(id="m2_4tb", label="GM NVMe 4TB", gb=4096, power_w=8, price=630.0, detail="consumo 8W"),
+]
+HDD_VARIANTS = [
+    dict(id="hdd128", label="GM HD 128GB", gb=128, power_w=8, price=70.0, detail="consumo 8W"),
+    dict(id="hdd256", label="GM HD 256GB", gb=256, power_w=8, price=90.0, detail="consumo 8W"),
+    dict(id="hdd512", label="GM HD 512GB", gb=512, power_w=9, price=110.0, detail="consumo 9W"),
+    dict(id="hdd1tb", label="GM HD 1TB", gb=1024, power_w=9, price=140.0, detail="consumo 9W"),
+    dict(id="hdd2tb", label="GM HD 2TB", gb=2048, power_w=10, price=190.0, detail="consumo 10W"),
+    dict(id="hdd4tb", label="GM HD 4TB", gb=4096, power_w=11, price=260.0, detail="consumo 11W"),
+]
+PSU_VARIANTS = [
+    dict(id="psu250", label="GM Fonte 250W", lib="fonte_basica", power_w=250, price=120.0, detail="fornece 250W"),
+    dict(id="psu300", label="GM Fonte 300W", lib="fonte_basica", power_w=300, price=140.0, detail="fornece 300W"),
+    dict(id="psu450", label="GM Fonte 450W", lib="fonte_basica", power_w=450, price=170.0, detail="fornece 450W"),
+    dict(id="psu500", label="GM Fonte 500W", lib="fonte_basica", power_w=500, price=190.0, detail="fornece 500W"),
+    dict(id="psu650", label="GM Fonte 650W", lib="fonte", power_w=650, price=230.0, detail="fornece 650W"),
+    dict(id="psu750", label="GM Fonte 750W", lib="fonte", power_w=750, price=270.0, detail="fornece 750W"),
+    dict(id="psu800", label="GM Fonte 800W", lib="fonte", power_w=800, price=300.0, detail="fornece 800W"),
+    dict(id="psu950", label="GM Fonte 950W", lib="fonte", power_w=950, price=350.0, detail="fornece 950W"),
+    dict(id="psu1050", label="GM Fonte 1050W", lib="fonte", power_w=1050, price=400.0, detail="fornece 1050W"),
+]
+# Sistema operacional: não é peça física (sem sprite/encaixe) — só precisa
+# estar "instalado" (comprado) pra rodar o benchmark depois de ligar. Sem
+# nenhum, o PC ainda liga normalmente (só não mostra o benchmark).
+OS_VARIANTS = [
+    dict(id="os_basic", label="GM OS Basic", price=90.0, detail="roda o benchmark"),
+    dict(id="os_pro", label="GM OS Pro", price=160.0, detail="roda o benchmark, com mais detalhe"),
+]
+CATEGORY_VARIANTS = {
+    "PLACA": PLACA_VARIANTS, "CPU": CPU_VARIANTS, "COOLER": COOLER_VARIANTS, "RAM": RAM_VARIANTS,
+    "GPU": GPU_VARIANTS, "SSD": SSD_VARIANTS, "SSD_M2": SSD_M2_VARIANTS, "HDD": HDD_VARIANTS,
+    "PSU": PSU_VARIANTS, "OS": OS_VARIANTS,
+}
+
+# O PC do cliente chega com esse modelo em cada categoria — menos o HD e o
+# SSD M.2, que não vêm (owned=False): o cliente usava só o SSD comum. O SO
+# básico já vem instalado (o cliente já usava o PC); no modo empresa, o PC
+# nasce vazio e sem SO — veja _start_new_case.
+BASELINE_VARIANT = {
+    "CPU": "cpu_core5", "COOLER": "cooler_tower", "RAM": "ram8",
+    "GPU": "gtx60", "SSD": "ssd256", "PSU": "psu500",
+}
+BASELINE_PLACA = "board_c"
+BASELINE_OS = "os_basic"
+
+# --- Modo Empresa: montar e vender PCs ---------------------------------
+BUSINESS_START_MONEY = 600.0
+BUSINESS_PRICE_MULTIPLIERS = [0.85, 1.0, 1.2, 1.5]  # opções de preço ao anunciar
+BUSINESS_FAIR_MARKUP = 1.25  # "preço justo" = custo das peças × isso
+BUSINESS_BASE_WAIT = 14.0  # segundos pra vender no preço justo (ratio=1.0)
+BUSINESS_OFFER_CHANCE_PER_SEC = 0.05  # chance de chegar uma proposta por segundo anunciado
+BUSINESS_OFFER_RATIO_RANGE = (0.55, 0.9)  # proposta = esse % do preço anunciado
+
+# Faixas de pontuação pro "indicado para" do benchmark (score -> usos).
+PERFORMANCE_TIERS = [
+    (0, "Uso básico (escritório, navegação)"),
+    (35, "Estudos e streaming de vídeo"),
+    (70, "Jogos leves / 1080p"),
+    (110, "Jogos pesados / 1440p"),
+    (160, "Jogos no talo + transmitir ao vivo"),
+    (220, "Edição de vídeo e produção de conteúdo"),
+    (280, "Estação de trabalho / renderização pesada"),
+]
 
 # Peças que ganham um brilho por trás quando o PC está ligado, com um raio
 # fixo por tipo (não pelo tamanho do quadro — a GPU tem um quadro enorme
 # cheio de margem transparente, um brilho proporcional a ele ficaria gigante).
 GLOW_RADIUS = {"CPU": 46, "RAM": 40, "COOLER": 50, "GPU": 70}
 
-# Padrão de bipes (curto/longo) de cada peça quando ela é a "com defeito".
-# Fictício (a placa é "GAMING MASTER", não uma BIOS real) mas cada peça tem
-# um padrão único, igual uma tabela de bipes de verdade.
+# Padrão de bipes (curto/longo) de cada categoria quando ela é a "com
+# defeito". Fictício (a placa é "GAMING MASTER", não uma BIOS real) mas cada
+# categoria tem um padrão único, igual uma tabela de bipes de verdade.
 BEEP_CODES = {
+    "PLACA": ("L", "S", "L"),
     "CPU": ("L",),
     "RAM": ("S", "S"),
     "GPU": ("S", "S", "S"),
     "PSU": ("L", "S"),
     "HDD": ("L", "L"),
     "SSD": ("S", "L"),
+    "SSD_M2": ("S", "L", "S"),
     "COOLER": ("L", "L", "L"),
 }
 BEEP_SHORT_DUR = 0.3
@@ -95,10 +261,6 @@ BEEP_GAP_DUR = 0.22
 BEEP_PAUSE_DUR = 1.4
 
 MARKET_NAME = "GM Market"
-MARKET_PRICES = {
-    "CPU": 180.0, "COOLER": 60.0, "RAM": 90.0,
-    "GPU": 220.0, "SSD": 95.0, "HDD": 70.0, "PSU": 110.0,
-}
 
 START_MONEY = 250.0  # quanto o jogador tem pra comprar peça(s) no início do serviço
 REPAIR_FEE = 150.0  # quanto o cliente paga quando o PC volta a ligar
@@ -129,8 +291,9 @@ def format_money(value):
 
 
 class BuildScene:
-    def __init__(self, on_back_to_menu):
+    def __init__(self, on_back_to_menu, mode="repair"):
         self.on_back_to_menu = on_back_to_menu
+        self.mode = mode  # "repair" (conserto, com defeito sorteado) ou "business" (monta e vende)
         self.font = pygame.font.SysFont("Arial", 20)
         self.font_small = pygame.font.SysFont("Arial", 15)
         self.font_big = pygame.font.SysFont("Arial", 26, bold=True)
@@ -139,9 +302,6 @@ class BuildScene:
         self.screen_size = (width, height)
         self.bg_sprites = build_sprites(width, height)
         self.lib = SpriteLibrary(FRAMES_DIR)
-        self.board_sprite = self.lib.get("placa_mae")
-
-        self.world_scale = BOARD_DISPLAY / self.board_sprite.size
         self.board_center = (
             BOARD_POS[0] + BOARD_DISPLAY / 2,
             BOARD_POS[1] + BOARD_DISPLAY / 2,
@@ -156,14 +316,31 @@ class BuildScene:
         self.show_manual = False
         self.show_market = False
         self.show_story = False
+        self.show_benchmark = False
+        self.market_tab = "CPU"
         self.broken_kind = None
+        self.board_variant_id = BASELINE_PLACA
+        self.os_installed = None
+        self.benchmark_score = 0
         self.money = 0.0
         self.story_text = ""
         self.fee_awarded = False
+        # --- só pro modo empresa ---
+        self._business_started = False
+        self._business_intro_shown = False
+        self.for_sale = False
+        self.listing_price = 0.0
+        self.sale_elapsed = 0.0
+        self.next_offer_check = 0.0
+        self.pending_offer = None
+        self.show_pricing = False
         self._build_layout()
         self._start_new_case()
 
-        self.message = "O PC do cliente já chega montado. Aperta LIGAR PC pra ver o que tá rolando."
+        if self.mode == "business":
+            self.message = "Monte um PC do zero (compra as peças na loja) e anuncia ele pra vender."
+        else:
+            self.message = "O PC do cliente já chega montado. Aperta LIGAR PC pra ver o que tá rolando."
 
     # --- geometria da placa, em coordenadas de tela -----------------------
 
@@ -178,6 +355,15 @@ class BuildScene:
         w = a["w"] * self.world_scale
         h = a["h"] * self.world_scale
         return pygame.Rect(round(x), round(y), round(w), round(h))
+
+    def _slot(self, kind):
+        return next(s for s in self.slots if s.kind == kind)
+
+    def _part(self, kind):
+        return next(p for p in self.parts if p.kind == kind)
+
+    def _variant(self, kind, variant_id):
+        return next(v for v in CATEGORY_VARIANTS[kind] if v["id"] == variant_id)
 
     def part_image(self, part):
         return self.lib.get(part.lib_name).frame(part.yaw, part.pitch, part.scale)
@@ -198,6 +384,48 @@ class BuildScene:
     # --- layout -------------------------------------------------------
 
     def _build_layout(self):
+        # HD, SSD (SATA, igual o HD — não é M.2) e Fonte não ficam na placa:
+        # cada um tem sua baia (pixel art) empilhada nessa coluna, fixa na
+        # tela — não depende de qual placa-mãe está instalada.
+        s = self.bg_sprites
+        bx, by = BAY_POS
+        hdd_bay_rect = s["hdd_bay"].get_rect(topleft=(bx, by))
+        by += hdd_bay_rect.height + BAY_GAP
+        ssd_bay_rect = s["ssd_bay"].get_rect(topleft=(bx, by))
+        by += ssd_bay_rect.height + BAY_GAP
+        psu_bay_rect = s["psu_bay"].get_rect(topleft=(bx, by))
+        by += psu_bay_rect.height + BAY_GAP
+
+        self.bay_slots = [
+            Slot("HDD", hdd_bay_rect, label="HD", bg_sprite=s["hdd_bay"]),
+            Slot("SSD", ssd_bay_rect, label="SSD", bg_sprite=s["ssd_bay"]),
+            Slot("PSU", psu_bay_rect, label="Fonte", bg_sprite=s["psu_bay"]),
+        ]
+
+        # Largura 160 de propósito: a coluna 1 da bandeja fica em x=1080, e
+        # esses botões não podem alcançar lá (senão roubam o clique da peça).
+        self.manual_button_rect = pygame.Rect(bx, by, 160, 40)
+        self.market_button_rect = pygame.Rect(bx, by + 48, 160, 40)
+        self.power_button_rect = pygame.Rect(bx, by + 96, 160, 44)
+
+        self.parts = []
+        for kind in PART_ORDER:
+            self.parts.append(Part(
+                kind, CATEGORY_LIB[kind], DELIVERY_POS, CATEGORY_LABEL[kind],
+                1.0, install_yaw=CATEGORY_INSTALL_YAW[kind],
+            ))
+        self._reset_parts_to_baseline()
+
+    def _apply_board(self, variant_id):
+        """Troca a placa-mãe: cada modelo tem arte 3D própria (soquete C, R
+        ou T), então o encaixe da CPU/RAM/GPU/M.2 pode mudar de posição e de
+        proporção (px por mm) — refaz os encaixes e reposiciona quem já
+        estava instalado neles, sem desinstalar nada."""
+        self.board_variant_id = variant_id
+        variant = self._variant("PLACA", variant_id)
+        self.board_sprite = self.lib.get(variant["lib"])
+        self.world_scale = BOARD_DISPLAY / self.board_sprite.size
+
         cpu_rect = self.anchor_rect("soquete_cpu")
         # Trava única (a alavanca do soquete), no canto onde ficaria na vida
         # real — a arte só desenha os 4 pinos de canto, sem alavanca própria.
@@ -214,47 +442,66 @@ class BuildScene:
         ram_slot = Slot("RAM", ram_rect, latches=[ram_latch_top, ram_latch_bottom], label="RAM")
 
         gpu_slot = Slot("GPU", self.anchor_rect("pcie_x16_1"), label="GPU")
+        ssd_m2_slot = Slot("SSD_M2", self.anchor_rect("m2_1"), label="M.2")
 
-        self.slots = [cpu_slot, cooler_slot, ram_slot, gpu_slot]
+        self.board_slots = [cpu_slot, cooler_slot, ram_slot, gpu_slot, ssd_m2_slot]
         self.latches = [cpu_latch, ram_latch_top, ram_latch_bottom]
+        self.slots = self.board_slots + self.bay_slots
 
-        # HD, SSD (SATA, igual o HD — não é M.2) e Fonte não ficam na placa:
-        # cada um tem sua baia (pixel art) empilhada nessa coluna.
-        s = self.bg_sprites
-        bx, by = BAY_POS
-        hdd_bay_rect = s["hdd_bay"].get_rect(topleft=(bx, by))
-        by += hdd_bay_rect.height + BAY_GAP
-        ssd_bay_rect = s["ssd_bay"].get_rect(topleft=(bx, by))
-        by += ssd_bay_rect.height + BAY_GAP
-        psu_bay_rect = s["psu_bay"].get_rect(topleft=(bx, by))
-        by += psu_bay_rect.height + BAY_GAP
+        for part in self.parts:
+            part.scale = self.scale_for(part.lib_name)
+            if not part.locked:
+                continue
+            slot = next((sl for sl in self.board_slots if sl.kind == part.kind), None)
+            if slot is not None:
+                slot.filled = True
+                part.pos = list(slot.rect.center)
 
-        self.slots += [
-            Slot("HDD", hdd_bay_rect, label="HD", bg_sprite=s["hdd_bay"]),
-            Slot("SSD", ssd_bay_rect, label="SSD", bg_sprite=s["ssd_bay"]),
-            Slot("PSU", psu_bay_rect, label="Fonte", bg_sprite=s["psu_bay"]),
-        ]
-
-        # Largura 160 de propósito: a coluna 1 da bandeja fica em x=1080, e
-        # esses botões não podem alcançar lá (senão roubam o clique da peça).
-        self.manual_button_rect = pygame.Rect(bx, by, 160, 40)
-        self.market_button_rect = pygame.Rect(bx, by + 48, 160, 40)
-        self.power_button_rect = pygame.Rect(bx, by + 96, 160, 44)
-
-        self.parts = []
-        for kind in PART_ORDER:
-            d = PART_DEFS[kind]
-            self.parts.append(Part(
-                kind, d["lib"], DELIVERY_POS, d["label"], self.scale_for(d["lib"]),
-                install_yaw=d["install_yaw"],
-            ))
+    def _reset_parts_to_baseline(self):
+        """Modo conserto: volta cada peça (e a placa-mãe) pro modelo "de
+        fábrica" do cliente e reinstala tudo. Modo empresa: a bancada nasce
+        vazia (nada comprado ainda) — o jogador monta do zero. Usado ao
+        nascer a cena e a cada `R` (novo serviço/encomenda)."""
+        self._apply_board(BASELINE_PLACA)
+        business = self.mode == "business"
+        for part in self.parts:
+            if business:
+                variant_id = CATEGORY_VARIANTS[part.kind][0]["id"]
+                self._apply_variant(part, part.kind, self._variant(part.kind, variant_id))
+                part.owned = False
+            else:
+                variant_id = BASELINE_VARIANT.get(part.kind, CATEGORY_VARIANTS[part.kind][0]["id"])
+                self._apply_variant(part, part.kind, self._variant(part.kind, variant_id))
+                part.owned = part.kind not in ("HDD", "SSD_M2")
+        self.os_installed = None if business else BASELINE_OS
         self._install_all_parts()
 
+    def board_socket(self):
+        return self._variant("PLACA", self.board_variant_id)["socket"]
+
+    def _apply_variant(self, part, kind, variant):
+        part.variant_id = variant["id"]
+        part.label = variant["label"]
+        part.detail = variant["detail"]
+        part.power_w = variant["power_w"]
+        part.price = variant["price"]
+        part.socket = variant.get("socket")
+        part.score = variant.get("score", 0)
+        part.gb = variant.get("gb", 0)
+        lib_name = variant.get("lib", CATEGORY_LIB[kind])
+        part.lib_name = lib_name
+        part.scale = self.scale_for(lib_name)
+
     def _install_all_parts(self):
-        """O PC do cliente chega com tudo já montado: cada peça nasce direto
-        no seu encaixe, travada."""
+        """O PC do cliente chega com tudo que ele tem já montado: cada peça
+        possuída nasce direto no seu encaixe, travada; o que não foi
+        comprado ainda (o HD, de início) nem aparece."""
+        for slot in self.slots:
+            slot.filled = False
         for part in self.parts:
-            slot = next(s for s in self.slots if s.kind == part.kind)
+            if not part.owned:
+                continue
+            slot = self._slot(part.kind)
             part.pos = list(slot.rect.center)
             part.yaw = part.install_yaw
             part.pitch = part.install_pitch
@@ -264,30 +511,70 @@ class BuildScene:
             slot.filled = True
 
     def _roll_broken_part(self):
-        self.broken_kind = random.choice(PART_ORDER)
+        candidates = [kind for kind in PART_ORDER if self._slot(kind).filled] + ["PLACA"]
+        self.broken_kind = random.choice(candidates)
 
     def _start_new_case(self):
-        """Sorteia a peça com defeito e a historinha de um novo serviço, e
-        reseta a carteira pro valor inicial."""
-        self._roll_broken_part()
-        self.story_text = random.choice(STORY_SCENARIOS)
-        self.money = START_MONEY
-        self.fee_awarded = False
-        self.show_story = True
+        """Modo conserto: sorteia a peça com defeito e a historinha do
+        cliente, reseta a carteira. Modo empresa: reseta o "pedido" (nenhuma
+        peça quebrada, bancada vazia) e, na primeira vez, a carteira
+        inicial — depois disso o dinheiro ganho na venda anterior continua."""
+        if self.mode == "business":
+            self.broken_kind = None
+            self.story_text = ""
+            if not self._business_started:
+                self.money = BUSINESS_START_MONEY
+                self._business_started = True
+            self.fee_awarded = True
+            self.for_sale = False
+            self.listing_price = 0.0
+            self.sale_elapsed = 0.0
+            self.pending_offer = None
+            self.show_pricing = False
+            self.show_story = not self._business_intro_shown
+            self._business_intro_shown = True
+        else:
+            self._roll_broken_part()
+            self.story_text = random.choice(STORY_SCENARIOS)
+            self.money = START_MONEY
+            self.fee_awarded = False
+            self.show_story = True
 
     def reset(self):
-        for slot in self.slots:
-            slot.filled = False
+        """`R`: recomeça de vez — no modo empresa, isso inclui zerar a
+        carteira pro valor inicial de novo (diferente de vender um PC, que
+        limpa a bancada mas mantém o dinheiro ganho)."""
+        if self.mode == "business":
+            self._business_started = False
+            self._business_intro_shown = False
         for latch in self.latches:
             latch.open = False
-        self._install_all_parts()
+        self._reset_parts_to_baseline()
         self.held = None
         self.powered_on = False
         self.diagnosing = False
         self.show_manual = False
         self.show_market = False
+        self.show_benchmark = False
+        self.show_pricing = False
         self._start_new_case()
-        self.message = "Reiniciado."
+        self.message = "Reiniciado." if self.mode == "repair" else "Bancada limpa — monte o próximo PC."
+
+    def _clear_bench_for_next_build(self):
+        """Depois de vender um PC no modo empresa: some com as peças
+        instaladas (foram vendidas junto) e libera a bancada, mas mantém o
+        dinheiro ganho."""
+        for latch in self.latches:
+            latch.open = False
+        self._reset_parts_to_baseline()
+        self.held = None
+        self.powered_on = False
+        self.os_installed = None
+        self.for_sale = False
+        self.listing_price = 0.0
+        self.sale_elapsed = 0.0
+        self.pending_offer = None
+        self.show_pricing = False
 
     # --- eventos -------------------------------------------------------
 
@@ -347,7 +634,7 @@ class BuildScene:
                 self.message = "Trava aberta." if latch.open else "Trava fechada."
                 return
         for part in reversed(self.parts):
-            if not self.part_hit(part, (mx, my)):
+            if not part.owned or not self.part_hit(part, (mx, my)):
                 continue
             if part.locked:
                 self._remove_part(part)
@@ -369,6 +656,12 @@ class BuildScene:
                 continue
             if not slot.can_accept(part, self._installed_kinds()):
                 continue
+            if part.kind == "CPU" and part.socket != self.board_socket():
+                self.message = (
+                    f"{part.label} usa {SOCKET_LABEL[part.socket]} — sua placa atual é "
+                    f"{SOCKET_LABEL[self.board_socket()]}. Não encaixa."
+                )
+                return
             if angle_diff(part.yaw, part.install_yaw) > ORIENTATION_TOLERANCE:
                 self.message = f"{part.label}: gire com Q/E pra alinhar antes de encaixar."
                 return
@@ -381,7 +674,7 @@ class BuildScene:
             for latch in slot.latches:
                 latch.open = False
             self.message = f"{part.label} instalado!"
-            if all(s.filled for s in self.slots):
+            if self._missing_requirement() is None:
                 self.message = "PC montado! Aperta LIGAR PC pra testar."
             return
         # Não encaixou em nada: fica largada exatamente onde foi solta, sem
@@ -412,11 +705,19 @@ class BuildScene:
     # --- manual / mercado / ligar --------------------------------------
 
     def _missing_requirement(self):
-        for kind in PART_ORDER:
-            slot = next(s for s in self.slots if s.kind == kind)
-            if not slot.filled:
-                return PART_DEFS[kind]["label"]
+        for kind in REQUIRED_KINDS:
+            if not self._slot(kind).filled:
+                return CATEGORY_LABEL[kind]
+        if not any(self._slot(kind).filled for kind in STORAGE_KINDS):
+            return "um SSD, SSD M.2 ou HD"
         return None
+
+    def _total_draw(self):
+        return sum(p.power_w for p in self.parts if p.kind != "PSU" and p.locked)
+
+    def _psu_capacity(self):
+        psu = self._part("PSU")
+        return psu.power_w if psu.locked else 0.0
 
     def _toggle_power(self):
         if self.powered_on:
@@ -426,6 +727,16 @@ class BuildScene:
         missing = self._missing_requirement()
         if missing:
             self.message = f"Pra ligar, falta instalar: {missing}."
+            return
+        draw, capacity = self._total_draw(), self._psu_capacity()
+        if draw > capacity:
+            psu = self._part("PSU")
+            self._remove_part(psu)
+            psu.owned = False
+            self.message = (
+                f"A fonte queimou! O PC pedia {draw:.0f}W e ela só aguentava "
+                f"{capacity:.0f}W. Compra uma mais forte na {MARKET_NAME}."
+            )
             return
         if self.broken_kind is not None:
             self.diagnosing = True
@@ -441,45 +752,100 @@ class BuildScene:
             self.money += REPAIR_FEE
             self.message = f"PC ligado! Cliente satisfeito — você ganhou {format_money(REPAIR_FEE)}."
 
-    def _market_items(self):
-        y = 170
-        items = []
-        for kind in PART_ORDER:
-            rect = pygame.Rect(self.screen_size[0] // 2 - 260, y, 520, 64)
-            items.append((kind, rect))
-            y += 74
-        return items
+    def _market_panel_rect(self):
+        w, h = self.screen_size
+        return pygame.Rect(w // 2 - 300, 50, 600, 700)
+
+    def _market_tab_rects(self, panel):
+        tab_w = panel.width // len(MARKET_TABS)
+        return [
+            (kind, pygame.Rect(panel.x + i * tab_w, panel.y + 56, tab_w, 30))
+            for i, kind in enumerate(MARKET_TABS)
+        ]
+
+    def _market_row_rects(self, panel):
+        """Altura da linha se ajusta à quantidade de modelos da aba (a aba
+        de CPU sozinha tem 15 — não cabe em linhas do tamanho da de Fonte)."""
+        variants = CATEGORY_VARIANTS[self.market_tab]
+        top = panel.y + 128
+        available = panel.bottom - 16 - top
+        step = min(58.0, max(34.0, available / max(1, len(variants))))
+        rows = []
+        y = top
+        for variant in variants:
+            rows.append((variant, pygame.Rect(panel.x + 20, round(y), panel.width - 40, round(step - 4))))
+            y += step
+        return rows
 
     def _handle_market_click(self, pos):
-        close_rect = pygame.Rect(self.screen_size[0] // 2 + 220, 100, 40, 40)
+        panel = self._market_panel_rect()
+        close_rect = pygame.Rect(panel.right - 50, panel.y + 14, 36, 36)
         if close_rect.collidepoint(pos):
             self.show_market = False
             return
-        for kind, rect in self._market_items():
-            buy_rect = pygame.Rect(rect.right - 120, rect.y + 12, 100, 40)
+        for kind, rect in self._market_tab_rects(panel):
+            if rect.collidepoint(pos):
+                self.market_tab = kind
+                return
+        for variant, rect in self._market_row_rects(panel):
+            buy_h = min(36, rect.height - 6)
+            buy_rect = pygame.Rect(rect.right - 110, rect.centery - buy_h // 2, 94, buy_h)
             if buy_rect.collidepoint(pos):
-                self._buy_part(kind)
+                if self.market_tab == "PLACA":
+                    self._buy_board(variant)
+                else:
+                    self._buy(self.market_tab, variant)
                 return
 
-    def _buy_part(self, kind):
-        price = MARKET_PRICES[kind]
-        if price > self.money:
-            self.message = f"Sem saldo pra comprar {PART_DEFS[kind]['label']} ({format_money(price)})."
+    def _buy_board(self, variant):
+        """Trocar a placa-mãe é instantâneo (não é uma peça que se arrasta
+        pra um encaixe — ela É a bancada). Se o soquete mudar e a CPU atual
+        não servir mais nele, ela sai sozinha (e o Cooler, em cascata)."""
+        if variant["price"] > self.money:
+            self.message = f"Sem saldo pra comprar {variant['label']} ({format_money(variant['price'])})."
             return
-        self.money -= price
-        part = next(p for p in self.parts if p.kind == kind)
-        if kind == self.broken_kind:
+        self.money -= variant["price"]
+        fixing_mystery = self.broken_kind == "PLACA"
+        self._apply_board(variant["id"])
+        cpu = self._part("CPU")
+        if cpu.locked and cpu.socket != variant["socket"]:
+            self._remove_part(cpu)
+            self.message = (
+                f"{variant['label']} instalada ({SOCKET_LABEL[variant['socket']]})! A CPU antiga não "
+                "servia nesse soquete e saiu do encaixe."
+            )
+        else:
+            self.message = f"{variant['label']} instalada ({SOCKET_LABEL[variant['socket']]})!"
+        if fixing_mystery:
             self.broken_kind = None
             self.diagnosing = False
-            if part.locked:
-                self._remove_part(part)
-            # A peça nova chega ali na bancada (canto direito), pronta pra
-            # ser encaixada — não onde a quebrada ficou largada.
-            part.deliver()
-            part.pop_timer = POP_DURATION
-            self.message = f"{PART_DEFS[kind]['label']} novo chegou! Encaixa ele no lugar certo."
+        self.show_market = False
+
+    def _buy(self, kind, variant):
+        if kind == "CPU" and variant["socket"] != self.board_socket():
+            self.message = (
+                f"{variant['label']} usa {SOCKET_LABEL[variant['socket']]} — sua placa atual é "
+                f"{SOCKET_LABEL[self.board_socket()]}. Troca a placa primeiro."
+            )
+            return
+        if variant["price"] > self.money:
+            self.message = f"Sem saldo pra comprar {variant['label']} ({format_money(variant['price'])})."
+            return
+        self.money -= variant["price"]
+        part = self._part(kind)
+        fixing_mystery = kind == self.broken_kind
+        if part.locked:
+            self._remove_part(part)
+        self._apply_variant(part, kind, variant)
+        part.owned = True
+        part.deliver()
+        part.pop_timer = POP_DURATION
+        if fixing_mystery:
+            self.broken_kind = None
+            self.diagnosing = False
+            self.message = f"{variant['label']} chegou! Era essa a peça com defeito — encaixa ela no lugar certo."
         else:
-            self.message = f"Comprou {PART_DEFS[kind]['label']} ({format_money(price)}), mas essa aqui já tava boa."
+            self.message = f"{variant['label']} chegou! Encaixa ela no lugar certo."
         self.show_market = False
 
     def _beep_schedule(self, pattern):
@@ -589,16 +955,16 @@ class BuildScene:
                 surface.blit(label_surf, (slot.rect.centerx - label_surf.get_width() // 2, slot.rect.top - 18))
 
         if self.powered_on:
-            parts_by_kind = {p.kind: p for p in self.parts}
             for kind, radius in GLOW_RADIUS.items():
-                part = parts_by_kind.get(kind)
-                if part and part.locked:
+                part = self._part(kind)
+                if part.locked:
                     self._draw_glow(surface, part.pos, radius)
 
         for latch in self.latches:
             latch.draw(surface)
 
-        order = sorted(self.parts, key=lambda p: (p is self.held, p.kind == "COOLER"))
+        visible_parts = [p for p in self.parts if p.owned]
+        order = sorted(visible_parts, key=lambda p: (p is self.held, p.kind == "COOLER"))
         for part in order:
             if part is self.held:
                 continue
@@ -638,8 +1004,13 @@ class BuildScene:
             self._draw_beep_pattern(surface, pattern, (self.power_button_rect.x, self.power_button_rect.bottom + 14), active)
 
         height = surface.get_height()
-        installed = sum(1 for s in self.slots if s.filled)
-        status = f"Instalado: {installed}/{len(self.slots)}   |   Carteira: {format_money(self.money)}"
+        draw_w, cap_w = self._total_draw(), self._psu_capacity()
+        board = self._variant("PLACA", self.board_variant_id)
+        status = (
+            f"Carteira: {format_money(self.money)}   |   "
+            f"Consumo: {draw_w:.0f}W / {cap_w:.0f}W   |   "
+            f"Placa: {board['label']} ({SOCKET_LABEL[board['socket']]})"
+        )
         surface.blit(self.font.render(status, True, TEXT_COLOR), (20, height - 60))
         surface.blit(self.font.render(self.message, True, MSG_COLOR), (20, height - 34))
         surface.blit(
@@ -660,7 +1031,7 @@ class BuildScene:
 
     def _draw_manual(self, surface):
         w, h = self.screen_size
-        panel = pygame.Rect(w // 2 - 260, 80, 520, 560)
+        panel = pygame.Rect(w // 2 - 260, 60, 520, 680)
         shade = pygame.Surface((w, h), pygame.SRCALPHA)
         shade.fill((0, 0, 0, 160))
         surface.blit(shade, (0, 0))
@@ -672,19 +1043,21 @@ class BuildScene:
         hint = self.font_small.render("curto = quadrado fino | longo = quadrado largo", True, (180, 180, 185))
         surface.blit(hint, (panel.x + 24, panel.y + 54))
 
-        y = panel.y + 90
-        for kind in PART_ORDER:
-            label_surf = self.font.render(PART_DEFS[kind]["label"], True, (220, 220, 225))
+        top = panel.y + 90
+        step = (panel.bottom - 40 - top) / len(MANUAL_ORDER)
+        y = top
+        for kind in MANUAL_ORDER:
+            label_surf = self.font.render(CATEGORY_LABEL[kind], True, (220, 220, 225))
             surface.blit(label_surf, (panel.x + 24, y))
             self._draw_beep_pattern(surface, BEEP_CODES[kind], (panel.x + 220, y + 2))
-            y += 60
+            y += step
 
         close_hint = self.font_small.render("Clique em qualquer lugar (ou ESC/M) pra fechar", True, (170, 170, 175))
         surface.blit(close_hint, (panel.x + 24, panel.bottom - 34))
 
     def _draw_market(self, surface):
         w, h = self.screen_size
-        panel = pygame.Rect(w // 2 - 300, 80, 600, 620)
+        panel = self._market_panel_rect()
         shade = pygame.Surface((w, h), pygame.SRCALPHA)
         shade.fill((0, 0, 0, 160))
         surface.blit(shade, (0, 0))
@@ -692,25 +1065,55 @@ class BuildScene:
         pygame.draw.rect(surface, (255, 200, 40), panel, 3, border_radius=14)
 
         title = self.font_big.render(MARKET_NAME, True, (255, 200, 40))
-        surface.blit(title, (panel.x + 24, panel.y + 16))
-        close_rect = pygame.Rect(panel.right - 60, panel.y + 20, 40, 40)
+        surface.blit(title, (panel.x + 20, panel.y + 14))
+        board = self._variant("PLACA", self.board_variant_id)
+        board_surf = self.font_small.render(
+            f"Placa atual: {board['label']} ({SOCKET_LABEL[board['socket']]})", True, (200, 200, 205),
+        )
+        surface.blit(board_surf, (panel.x + 220, panel.y + 24))
+        close_rect = pygame.Rect(panel.right - 50, panel.y + 14, 36, 36)
         pygame.draw.rect(surface, (60, 60, 66), close_rect, border_radius=8)
         x_surf = self.font.render("X", True, (230, 230, 230))
         surface.blit(x_surf, x_surf.get_rect(center=close_rect.center))
 
-        for kind, rect in self._market_items():
-            pygame.draw.rect(surface, (38, 42, 48), rect, border_radius=10)
-            spr = self.lib.get(PART_DEFS[kind]["lib"])
-            icon_scale = 48 / spr.size
-            icon = spr.frame(45, 30, icon_scale)
-            surface.blit(icon, icon.get_rect(midleft=(rect.x + 36, rect.centery)))
+        for kind, rect in self._market_tab_rects(panel):
+            active = kind == self.market_tab
+            pygame.draw.rect(surface, (255, 200, 40) if active else (48, 52, 58), rect, border_radius=6)
+            label_surf = self.font_small.render(MARKET_TAB_LABEL.get(kind, CATEGORY_LABEL[kind]), True, (30, 26, 10) if active else (200, 200, 205))
+            surface.blit(label_surf, label_surf.get_rect(center=rect.center))
 
-            label_surf = self.font.render(PART_DEFS[kind]["label"], True, (230, 230, 230))
-            surface.blit(label_surf, (rect.x + 80, rect.y + 10))
-            price_surf = self.font_small.render(format_money(MARKET_PRICES[kind]), True, (150, 220, 160))
-            surface.blit(price_surf, (rect.x + 80, rect.y + 36))
+        if self.market_tab == "PLACA":
+            current_id = self.board_variant_id
+        else:
+            current_id = self._part(self.market_tab).variant_id if self._part(self.market_tab).owned else None
+        for variant, rect in self._market_row_rects(panel):
+            is_current = variant["id"] == current_id
+            incompatible = self.market_tab == "CPU" and variant["socket"] != self.board_socket()
+            if is_current:
+                bg = (52, 62, 50)
+            elif incompatible:
+                bg = (56, 38, 38)
+            else:
+                bg = (38, 42, 48)
+            pygame.draw.rect(surface, bg, rect, border_radius=10)
+            detail_color = (210, 140, 140) if incompatible else (160, 210, 170)
+            two_lines = rect.height >= 46
+            if two_lines:
+                label_surf = self.font.render(variant["label"], True, (230, 230, 230))
+                surface.blit(label_surf, (rect.x + 14, rect.y + 5))
+                detail_surf = self.font_small.render(variant["detail"], True, detail_color)
+                surface.blit(detail_surf, (rect.x + 14, rect.y + rect.height - 22))
+            else:
+                line_surf = self.font_small.render(
+                    f"{variant['label']} · {variant['detail']}", True,
+                    (225, 190, 190) if incompatible else (225, 225, 230),
+                )
+                surface.blit(line_surf, (rect.x + 12, rect.centery - line_surf.get_height() // 2))
+            price_surf = self.font_small.render(format_money(variant["price"]), True, (150, 220, 160))
+            surface.blit(price_surf, (rect.right - 210, rect.centery - price_surf.get_height() // 2))
 
-            buy_rect = pygame.Rect(rect.right - 120, rect.y + 12, 100, 40)
+            buy_h = min(36, rect.height - 6)
+            buy_rect = pygame.Rect(rect.right - 110, rect.centery - buy_h // 2, 94, buy_h)
             pygame.draw.rect(surface, (255, 200, 40), buy_rect, border_radius=8)
             buy_label = self.font_small.render("Comprar", True, (30, 26, 10))
             surface.blit(buy_label, buy_label.get_rect(center=buy_rect.center))

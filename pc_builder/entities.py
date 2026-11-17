@@ -70,6 +70,17 @@ class Part:
         self.dragging = False
         self.pop_timer = 0.0
 
+        # Qual "modelo" dessa categoria está instalado aqui agora (ex.: qual
+        # das 9 GPUs, qual wattagem de fonte) — pode trocar com uma compra,
+        # sem precisar criar um Part novo; o sprite 3D é sempre o mesmo.
+        self.variant_id = None
+        self.detail = ""  # linha curta pra loja/manual (ex.: "consumo 90W")
+        self.power_w = 0.0  # consumo (W) — pra Fonte, é a capacidade fornecida
+        self.price = 0.0
+        # Falso quando o jogador nunca comprou essa peça (ex.: o PC do
+        # cliente chega só com SSD — o HD nem existe até ser comprado).
+        self.owned = True
+
     def deliver(self):
         """Uma peça nova comprada chega na bancada (não instalada), num
         ângulo de "vitrine" — diferente de só tirar uma peça do encaixe, que
