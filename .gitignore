@@ -39,6 +39,9 @@ crashlytics-build.properties
 __pycache__/
 *.pyc
 
+# Ranking de benchmark (progresso local do jogador, não é código)
+pc_builder/highscores.json
+
 # PyInstaller (executavel standalone gerado localmente)
 pc_builder/build/
 pc_builder/dist/

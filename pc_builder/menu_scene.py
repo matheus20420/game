@@ -33,8 +33,9 @@ class Button:
 
 
 class MenuScene:
-    def __init__(self, on_play, on_quit, on_play_business=None):
+    def __init__(self, on_play, on_quit, on_play_business=None, on_toggle_fullscreen=None, is_fullscreen=None):
         self.on_quit = on_quit
+        self.is_fullscreen = is_fullscreen or (lambda: False)
         self.title_font = pygame.font.SysFont("Arial", 64, bold=True)
         self.subtitle_font = pygame.font.SysFont("Arial", 24)
         self.button_font = pygame.font.SysFont("Arial", 28, bold=True)
@@ -46,8 +47,18 @@ class MenuScene:
         self.buttons = [
             Button(pygame.Rect(cx - 160, cy + 10, 320, 64), "MODO CONSERTO", on_play),
             Button(pygame.Rect(cx - 160, cy + 92, 320, 64), "MODO EMPRESA", on_play_business or on_play),
-            Button(pygame.Rect(cx - 160, cy + 174, 320, 64), "SAIR", on_quit),
         ]
+        # Botão de tela cheia só aparece se o jogo (main.py) oferecer a
+        # função — o rótulo muda sozinho de acordo com o estado atual.
+        self.fullscreen_button = None
+        if on_toggle_fullscreen is not None:
+            self.fullscreen_button = Button(
+                pygame.Rect(cx - 160, cy + 174, 320, 64), "TELA CHEIA", on_toggle_fullscreen,
+            )
+            self.buttons.append(self.fullscreen_button)
+        sair_y = cy + (256 if self.fullscreen_button else 174)
+        self.buttons.append(Button(pygame.Rect(cx - 160, sair_y, 320, 64), "SAIR", on_quit))
+        self.hint_y = sair_y + 64 + 34
 
     def handle_event(self, event):
         if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
@@ -72,8 +83,11 @@ class MenuScene:
         )
         surface.blit(subtitle_surf, subtitle_surf.get_rect(center=(cx, cy - 80)))
 
+        if self.fullscreen_button is not None:
+            self.fullscreen_button.label = "JANELA" if self.is_fullscreen() else "TELA CHEIA"
+
         for button in self.buttons:
             button.draw(surface, self.button_font)
 
-        hint_surf = self.hint_font.render("ESC = sair", True, HINT_COLOR)
-        surface.blit(hint_surf, hint_surf.get_rect(center=(cx, cy + 272)))
+        hint_surf = self.hint_font.render("ESC = sair   |   F11 = tela cheia", True, HINT_COLOR)
+        surface.blit(hint_surf, hint_surf.get_rect(center=(cx, self.hint_y)))

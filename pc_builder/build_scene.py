@@ -18,6 +18,8 @@ aba por categoria) — cada um com um consumo (ou, no caso da Fonte, uma
 capacidade) diferente. Se o consumo total passar da capacidade da fonte
 instalada, ela queima: precisa comprar uma mais forte."""
 
+import datetime
+import json
 import math
 import os
 import random
@@ -29,6 +31,10 @@ from pc_sprites import SpriteLibrary
 from sprites import build_sprites
 
 FRAMES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "frames")
+# Ranking de benchmark: fica salvo em disco (fora do git — ver .gitignore),
+# sobrevive entre partidas e até entre os dois modos (conserto e empresa).
+HIGHSCORES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "highscores.json")
+MAX_HIGHSCORES = 10
 
 TEXT_COLOR = (230, 230, 230)
 MSG_COLOR = (255, 255, 150)
@@ -95,6 +101,15 @@ MARKET_TAB_LABEL = {"PLACA": "Placa", "SSD_M2": "M.2", "OS": "SO"}
 # todos vazios ao mesmo tempo.
 REQUIRED_KINDS = ("CPU", "COOLER", "RAM", "GPU", "PSU")
 STORAGE_KINDS = ("SSD", "SSD_M2", "HDD")
+# RAM e GPU aceitam mais de uma peça — quantas, depende da placa-mãe atual
+# (cada modelo tem um número de slots/PCIe x16 diferente — ver
+# `_count_board_anchors`). As outras categorias continuam sendo só uma.
+MULTI_SLOT_KINDS = ("RAM", "GPU")
+# Maior placa (a "T", estilo HEDT) tem 8 slots de RAM e 4 PCIe x16 — esse é
+# o teto de peças de cada categoria que a bancada pré-cria; o quanto delas
+# está realmente "disponível" pra instalar depende da placa escolhida.
+MAX_RAM_SLOTS = 8
+MAX_GPU_SLOTS = 4
 
 # Soquetes da placa-mãe: cada um aceita só os processadores da sua família.
 SOCKET_LABEL = {"C": "Soquete C", "R": "Soquete R", "T": "Soquete T"}
@@ -197,6 +212,10 @@ PSU_VARIANTS = [
 # estar "instalado" (comprado) pra rodar o benchmark depois de ligar. Sem
 # nenhum, o PC ainda liga normalmente (só não mostra o benchmark).
 OS_VARIANTS = [
+    # Linux livre: gratuito (sem marca de terceiro — só "Linux", o nome
+    # genérico do kernel open-source), roda o benchmark igual os pagos, só
+    # sem o acabamento "Pro". Boa opção pra baratear um PC no modo empresa.
+    dict(id="os_linux", label="GM Linux Livre", price=0.0, detail="gratuito · roda o benchmark"),
     dict(id="os_basic", label="GM OS Basic", price=90.0, detail="roda o benchmark"),
     dict(id="os_pro", label="GM OS Pro", price=160.0, detail="roda o benchmark, com mais detalhe"),
 ]
@@ -224,6 +243,11 @@ BUSINESS_FAIR_MARKUP = 1.25  # "preço justo" = custo das peças × isso
 BUSINESS_BASE_WAIT = 14.0  # segundos pra vender no preço justo (ratio=1.0)
 BUSINESS_OFFER_CHANCE_PER_SEC = 0.05  # chance de chegar uma proposta por segundo anunciado
 BUSINESS_OFFER_RATIO_RANGE = (0.55, 0.9)  # proposta = esse % do preço anunciado
+# Pedido do cliente: ele quer o PC pra uma finalidade específica (sorteada
+# entre PERFORMANCE_TIERS, abaixo) e exige um benchmark mínimo pra isso. Se
+# o PC vendido não bater o mínimo, ele fica insatisfeito — reclama e só
+# paga essa fração do valor combinado, em vez do valor cheio.
+CLIENT_REQUEST_PENALTY_RATIO = 0.4
 
 # Faixas de pontuação pro "indicado para" do benchmark (score -> usos).
 PERFORMANCE_TIERS = [
@@ -264,6 +288,7 @@ MARKET_NAME = "GM Market"
 
 START_MONEY = 250.0  # quanto o jogador tem pra comprar peça(s) no início do serviço
 REPAIR_FEE = 150.0  # quanto o cliente paga quando o PC volta a ligar
+SELL_PRICE_RATIO = 0.85  # vende peça comprada de volta por 85% do preço — pequena desvalorização de 15%
 
 # Historinha sorteada a cada serviço novo: o que o cliente tava fazendo
 # quando o PC quebrou. Só ambientação, não muda a mecânica.
@@ -317,11 +342,22 @@ class BuildScene:
         self.show_market = False
         self.show_story = False
         self.show_benchmark = False
+        self.show_config = False
+        self.show_ranking = False
         self.market_tab = "CPU"
         self.broken_kind = None
+        # Modo empresa: categoria que falta pra ligar quando se tenta ligar
+        # incompleto — mostra o código de erro (padrão de bipes) dela, igual
+        # o manual. None quando não há nada faltando (ou no modo conserto,
+        # que não usa esse aviso).
+        self.missing_error_kind = None
         self.board_variant_id = BASELINE_PLACA
         self.os_installed = None
         self.benchmark_score = 0
+        self._last_benchmark_is_record = False
+        # Ranking: os melhores benchmarks já feitos (persistem em disco,
+        # entre partidas e reinícios — ver HIGHSCORES_PATH).
+        self.highscores = self._load_highscores()
         self.money = 0.0
         self.story_text = ""
         self.fee_awarded = False
@@ -334,6 +370,9 @@ class BuildScene:
         self.next_offer_check = 0.0
         self.pending_offer = None
         self.show_pricing = False
+        # Pedido do cliente (só modo empresa): {"min_score", "label"} —
+        # sorteado a cada PC novo em `_roll_client_request`.
+        self.client_request = None
         self._build_layout()
         self._start_new_case()
 
@@ -361,6 +400,25 @@ class BuildScene:
 
     def _part(self, kind):
         return next(p for p in self.parts if p.kind == kind)
+
+    def _any_installed(self, kind):
+        """Se ao menos uma peça dessa categoria está encaixada — pra RAM/GPU
+        pode ter várias ao mesmo tempo; pras outras, no máximo uma."""
+        return any(p.locked for p in self.parts if p.kind == kind)
+
+    def _slot_capacity(self, kind):
+        """Quantas peças dessa categoria cabem na placa-mãe atual agora."""
+        if kind == "RAM":
+            return self.ram_slot_count
+        if kind == "GPU":
+            return self.gpu_slot_count
+        return 1
+
+    def _owned_count(self, kind, variant_id):
+        """Quantas peças dessa variante exata o jogador possui agora nessa
+        categoria (instaladas ou só largadas na bancada) — pra RAM/GPU pode
+        ser mais de uma; pras outras, só 0 ou 1."""
+        return sum(1 for p in self.parts if p.kind == kind and p.owned and p.variant_id == variant_id)
 
     def _variant(self, kind, variant_id):
         return next(v for v in CATEGORY_VARIANTS[kind] if v["id"] == variant_id)
@@ -409,19 +467,45 @@ class BuildScene:
         self.power_button_rect = pygame.Rect(bx, by + 96, 160, 44)
         self.sell_button_rect = pygame.Rect(bx, by + 148, 160, 44)  # só aparece no modo empresa
 
+        # Config/Ranking ficam no canto superior direito — longe da coluna
+        # de botões (que não pode passar de x=1080) e longe de onde peças
+        # costumam ser arrastadas/largadas.
+        sw, _sh = self.screen_size
+        self.config_button_rect = pygame.Rect(sw - 190, 16, 170, 38)
+        self.ranking_button_rect = pygame.Rect(sw - 190, 60, 170, 38)
+
         self.parts = []
         for kind in PART_ORDER:
-            self.parts.append(Part(
-                kind, CATEGORY_LIB[kind], DELIVERY_POS, CATEGORY_LABEL[kind],
-                1.0, install_yaw=CATEGORY_INSTALL_YAW[kind],
-            ))
+            # RAM e GPU têm um "pool" de peças pré-criadas (o máximo que
+            # qualquer placa suporta) — quantas delas cabem de verdade
+            # depende da placa atual (`ram_slot_count`/`gpu_slot_count`,
+            # calculados em `_apply_board`). As outras categorias continuam
+            # com uma peça só, como sempre.
+            count = MAX_RAM_SLOTS if kind == "RAM" else MAX_GPU_SLOTS if kind == "GPU" else 1
+            for _ in range(count):
+                self.parts.append(Part(
+                    kind, CATEGORY_LIB[kind], DELIVERY_POS, CATEGORY_LABEL[kind],
+                    1.0, install_yaw=CATEGORY_INSTALL_YAW[kind],
+                ))
         self._reset_parts_to_baseline()
+
+    def _count_board_anchors(self, prefix):
+        """Conta quantos encaixes numerados (ex.: "slot_ram_1", "slot_ram_2",
+        ...) a arte da placa atual tem — é isso que decide quantas RAMs ou
+        GPUs cabem nela (cada modelo de placa tem um número diferente)."""
+        n = 0
+        while f"{prefix}{n + 1}" in self.board_sprite.anchors:
+            n += 1
+        return n
 
     def _apply_board(self, variant_id):
         """Troca a placa-mãe: cada modelo tem arte 3D própria (soquete C, R
-        ou T), então o encaixe da CPU/RAM/GPU/M.2 pode mudar de posição e de
+        ou T, com um número de slots de RAM e PCIe x16 diferente), então o
+        encaixe da CPU/RAM/GPU/M.2 pode mudar de posição, quantidade e de
         proporção (px por mm) — refaz os encaixes e reposiciona quem já
-        estava instalado neles, sem desinstalar nada."""
+        estava instalado neles. Uma RAM/GPU que não couber mais (placa nova
+        com menos slots) sai do encaixe mas continua na bancada, do
+        jogador."""
         self.board_variant_id = variant_id
         variant = self._variant("PLACA", variant_id)
         self.board_sprite = self.lib.get(variant["lib"])
@@ -433,47 +517,70 @@ class BuildScene:
         cpu_latch = Latch(pygame.Rect(cpu_rect.right - 6, cpu_rect.top - 6, 26, 26))
         cpu_slot = Slot("CPU", cpu_rect, latches=[cpu_latch], label="CPU")
         cooler_slot = Slot("COOLER", cpu_rect.inflate(24, 24), depends_on="CPU", label="Cooler")
+        self.latches = [cpu_latch]
 
-        ram_rect = self.anchor_rect("slot_ram_1")
-        # A arte da placa já desenha um clipe em cada PONTA do slot — as
-        # travas ficam exatamente em cima desses dois clipes, não só de um
-        # lado, e as duas precisam estar abertas pra RAM entrar.
-        ram_latch_top = Latch(pygame.Rect(ram_rect.centerx - 10, ram_rect.top - 10, 20, 20))
-        ram_latch_bottom = Latch(pygame.Rect(ram_rect.centerx - 10, ram_rect.bottom - 10, 20, 20))
-        ram_slot = Slot("RAM", ram_rect, latches=[ram_latch_top, ram_latch_bottom], label="RAM")
+        # Um slot de RAM por encaixe "slot_ram_N" que a arte da placa tiver
+        # (4 nas placas comuns, 8 na HEDT). A arte já desenha um clipe em
+        # cada PONTA do slot — as travas ficam exatamente em cima desses
+        # dois clipes, e as duas precisam estar abertas pra RAM entrar.
+        self.ram_slot_count = self._count_board_anchors("slot_ram_")
+        ram_slots = []
+        for i in range(1, self.ram_slot_count + 1):
+            rect = self.anchor_rect(f"slot_ram_{i}")
+            latch_top = Latch(pygame.Rect(rect.centerx - 10, rect.top - 10, 20, 20))
+            latch_bottom = Latch(pygame.Rect(rect.centerx - 10, rect.bottom - 10, 20, 20))
+            ram_slots.append(Slot("RAM", rect, latches=[latch_top, latch_bottom], label=f"RAM {i}"))
+            self.latches += [latch_top, latch_bottom]
 
-        gpu_slot = Slot("GPU", self.anchor_rect("pcie_x16_1"), label="GPU")
+        # Um slot de GPU por PCIe x16 que a placa tiver (3 nas comuns, 4 na
+        # HEDT) — sem trava, igual antes.
+        self.gpu_slot_count = self._count_board_anchors("pcie_x16_")
+        gpu_slots = [
+            Slot("GPU", self.anchor_rect(f"pcie_x16_{i}"), label=f"GPU {i}" if self.gpu_slot_count > 1 else "GPU")
+            for i in range(1, self.gpu_slot_count + 1)
+        ]
+
         ssd_m2_slot = Slot("SSD_M2", self.anchor_rect("m2_1"), label="M.2")
 
-        self.board_slots = [cpu_slot, cooler_slot, ram_slot, gpu_slot, ssd_m2_slot]
-        self.latches = [cpu_latch, ram_latch_top, ram_latch_bottom]
+        self.board_slots = [cpu_slot, cooler_slot] + ram_slots + gpu_slots + [ssd_m2_slot]
         self.slots = self.board_slots + self.bay_slots
 
         for part in self.parts:
             part.scale = self.scale_for(part.lib_name)
             if not part.locked:
                 continue
-            slot = next((sl for sl in self.board_slots if sl.kind == part.kind), None)
+            slot = next((sl for sl in self.board_slots if sl.kind == part.kind and not sl.filled), None)
             if slot is not None:
                 slot.filled = True
                 part.pos = list(slot.rect.center)
+            else:
+                # Essa placa nova tem menos slots dessa categoria do que a
+                # anterior — a peça sai do encaixe (continua na bancada).
+                part.locked = False
 
     def _reset_parts_to_baseline(self):
         """Modo conserto: volta cada peça (e a placa-mãe) pro modelo "de
         fábrica" do cliente e reinstala tudo. Modo empresa: a bancada nasce
         vazia (nada comprado ainda) — o jogador monta do zero. Usado ao
         nascer a cena e a cada `R` (novo serviço/encomenda)."""
+        self.missing_error_kind = None
         self._apply_board(BASELINE_PLACA)
         business = self.mode == "business"
-        for part in self.parts:
-            if business:
-                variant_id = CATEGORY_VARIANTS[part.kind][0]["id"]
-                self._apply_variant(part, part.kind, self._variant(part.kind, variant_id))
-                part.owned = False
-            else:
-                variant_id = BASELINE_VARIANT.get(part.kind, CATEGORY_VARIANTS[part.kind][0]["id"])
-                self._apply_variant(part, part.kind, self._variant(part.kind, variant_id))
-                part.owned = part.kind not in ("HDD", "SSD_M2")
+        for kind in PART_ORDER:
+            kind_parts = [p for p in self.parts if p.kind == kind]
+            for i, part in enumerate(kind_parts):
+                # Só a PRIMEIRA peça de cada categoria pode nascer já
+                # possuída (o PC de fábrica do cliente) — RAM/GPU extras
+                # (2º slot em diante) ainda não foram compradas, igual o
+                # HD/SSD M.2 sempre foram.
+                if not business and i == 0:
+                    variant_id = BASELINE_VARIANT.get(kind, CATEGORY_VARIANTS[kind][0]["id"])
+                    owned = kind not in ("HDD", "SSD_M2")
+                else:
+                    variant_id = CATEGORY_VARIANTS[kind][0]["id"]
+                    owned = False
+                self._apply_variant(part, kind, self._variant(kind, variant_id))
+                part.owned = owned
         self.os_installed = None if business else BASELINE_OS
         self._install_all_parts()
 
@@ -504,7 +611,13 @@ class BuildScene:
                 part.locked = False
                 part.dragging = False
                 continue
-            slot = self._slot(part.kind)
+            # Primeiro encaixe LIVRE dessa categoria (não necessariamente o
+            # primeiro da placa) — importante pra RAM/GPU, que têm vários.
+            slot = next((s for s in self.slots if s.kind == part.kind and not s.filled), None)
+            if slot is None:
+                part.locked = False
+                part.dragging = False
+                continue
             part.pos = list(slot.rect.center)
             part.yaw = part.install_yaw
             part.pitch = part.install_pitch
@@ -514,8 +627,17 @@ class BuildScene:
             slot.filled = True
 
     def _roll_broken_part(self):
-        candidates = [kind for kind in PART_ORDER if self._slot(kind).filled] + ["PLACA"]
+        candidates = [kind for kind in PART_ORDER if self._any_installed(kind)] + ["PLACA"]
         self.broken_kind = random.choice(candidates)
+
+    def _roll_client_request(self):
+        """Modo empresa: sorteia pra quê o próximo cliente quer o PC e o
+        benchmark mínimo que essa finalidade exige (reaproveita
+        PERFORMANCE_TIERS — o mesmo "indicado para" do benchmark). Ignora o
+        primeiro degrau (uso básico), que é fácil demais pra valer de
+        pedido."""
+        min_score, label = random.choice(PERFORMANCE_TIERS[1:])
+        self.client_request = {"min_score": min_score, "label": label}
 
     def _start_new_case(self):
         """Modo conserto: sorteia a peça com defeito e a historinha do
@@ -534,6 +656,7 @@ class BuildScene:
             self.sale_elapsed = 0.0
             self.pending_offer = None
             self.show_pricing = False
+            self._roll_client_request()
             self.show_story = not self._business_intro_shown
             self._business_intro_shown = True
         else:
@@ -560,6 +683,8 @@ class BuildScene:
         self.show_market = False
         self.show_benchmark = False
         self.show_pricing = False
+        self.show_config = False
+        self.show_ranking = False
         self._start_new_case()
         self.message = "Reiniciado." if self.mode == "repair" else "Bancada limpa — monte o próximo PC."
 
@@ -578,6 +703,7 @@ class BuildScene:
         self.sale_elapsed = 0.0
         self.pending_offer = None
         self.show_pricing = False
+        self._roll_client_request()
 
     # --- eventos -------------------------------------------------------
 
@@ -586,14 +712,20 @@ class BuildScene:
             if event.key == pygame.K_r:
                 self.reset()
             elif event.key == pygame.K_ESCAPE:
-                if self.show_story or self.show_manual or self.show_market:
+                if self.show_story or self.show_manual or self.show_market or self.show_config or self.show_ranking:
                     self.show_story = False
                     self.show_manual = False
                     self.show_market = False
+                    self.show_config = False
+                    self.show_ranking = False
                 else:
                     self.on_back_to_menu()
             elif event.key == pygame.K_m:
                 self.show_manual = not self.show_manual
+            elif event.key == pygame.K_c:
+                self.show_config = not self.show_config
+            elif event.key == pygame.K_v:
+                self.show_ranking = not self.show_ranking
             elif self.held and event.key == pygame.K_q:
                 self.held.yaw -= ROTATE_STEP
             elif self.held and event.key == pygame.K_e:
@@ -630,6 +762,12 @@ class BuildScene:
         if self.show_manual:
             self.show_manual = False
             return
+        if self.show_config:
+            self.show_config = False
+            return
+        if self.show_ranking:
+            self.show_ranking = False
+            return
         mx, my = pos
         if self.manual_button_rect.collidepoint(mx, my):
             self.show_manual = True
@@ -639,6 +777,12 @@ class BuildScene:
             return
         if self.power_button_rect.collidepoint(mx, my):
             self._toggle_power()
+            return
+        if self.config_button_rect.collidepoint(mx, my):
+            self.show_config = True
+            return
+        if self.ranking_button_rect.collidepoint(mx, my):
+            self.show_ranking = True
             return
         if self.mode == "business" and self.sell_button_rect.collidepoint(mx, my):
             self._handle_sell_button()
@@ -719,13 +863,24 @@ class BuildScene:
 
     # --- manual / mercado / ligar --------------------------------------
 
-    def _missing_requirement(self):
+    def _missing_requirement_kind(self):
+        """Devolve o `kind` (ou "STORAGE", pro grupo SSD/SSD M.2/HD) que
+        ainda falta pra ligar, ou None se já dá. Separado de
+        `_missing_requirement` (que devolve o texto já traduzido) pra poder
+        achar o código de erro (BEEP_CODES) da peça que falta, no modo
+        empresa."""
         for kind in REQUIRED_KINDS:
-            if not self._slot(kind).filled:
-                return CATEGORY_LABEL[kind]
-        if not any(self._slot(kind).filled for kind in STORAGE_KINDS):
-            return "um SSD, SSD M.2 ou HD"
+            if not self._any_installed(kind):
+                return kind
+        if not any(self._any_installed(kind) for kind in STORAGE_KINDS):
+            return "STORAGE"
         return None
+
+    def _missing_requirement(self):
+        kind = self._missing_requirement_kind()
+        if kind is None:
+            return None
+        return "um SSD, SSD M.2 ou HD" if kind == "STORAGE" else CATEGORY_LABEL[kind]
 
     def _total_draw(self):
         return sum(p.power_w for p in self.parts if p.kind != "PSU" and p.locked)
@@ -739,10 +894,26 @@ class BuildScene:
             self.powered_on = False
             self.message = "PC desligado."
             return
-        missing = self._missing_requirement()
-        if missing:
-            self.message = f"Pra ligar, falta instalar: {missing}."
+        missing_kind = self._missing_requirement_kind()
+        if missing_kind:
+            missing_label = (
+                "um SSD, SSD M.2 ou HD" if missing_kind == "STORAGE" else CATEGORY_LABEL[missing_kind]
+            )
+            if self.mode == "business" and missing_kind in BEEP_CODES:
+                # No modo empresa, mostra o código de erro (padrão de bipes)
+                # da peça que falta — igual o manual, mas na hora, sem
+                # precisar abrir ele pra procurar na mão.
+                self.missing_error_kind = missing_kind
+                self.beep_time = 0.0
+                code = "-".join(BEEP_CODES[missing_kind])
+                self.message = (
+                    f"Pra ligar, falta instalar: {missing_label}. "
+                    f"Código de erro: {code} (confira o manual)."
+                )
+            else:
+                self.message = f"Pra ligar, falta instalar: {missing_label}."
             return
+        self.missing_error_kind = None
         draw, capacity = self._total_draw(), self._psu_capacity()
         if draw > capacity:
             psu = self._part("PSU")
@@ -770,21 +941,66 @@ class BuildScene:
             self.message = f"PC ligado! Cliente satisfeito — você ganhou {format_money(REPAIR_FEE)}."
         if self.os_installed:
             self.benchmark_score = self.performance_score()
+            self._last_benchmark_is_record = self._record_benchmark(self.benchmark_score)
             self.show_benchmark = True
             self.message += " Confira o benchmark."
+            if self._last_benchmark_is_record:
+                self.message += " NOVO RECORDE no ranking!"
 
     # --- benchmark / "indicado para" ------------------------------------
 
     def performance_score(self):
-        cpu, gpu, ram = self._part("CPU"), self._part("GPU"), self._part("RAM")
-        score = cpu.score * 1.6 + gpu.score * 2.2 + ram.gb * 1.0
-        if any(self._slot(k).filled for k in ("SSD", "SSD_M2")):
+        cpu = self._part("CPU")
+        # RAM e GPU somam todas as peças instaladas (pode ter várias, se a
+        # placa tiver mais de um slot de cada).
+        total_gpu_score = sum(p.score for p in self.parts if p.kind == "GPU" and p.locked)
+        total_ram_gb = sum(p.gb for p in self.parts if p.kind == "RAM" and p.locked)
+        score = cpu.score * 1.6 + total_gpu_score * 2.2 + total_ram_gb * 1.0
+        if any(self._any_installed(k) for k in ("SSD", "SSD_M2")):
             score += 18  # SSD deixa tudo mais responsivo
         return round(score)
 
     def performance_uses(self, score):
         uses = [label for threshold, label in PERFORMANCE_TIERS if score >= threshold]
         return uses[-3:] if len(uses) > 3 else uses
+
+    # --- ranking de benchmark (persistido em disco) ---------------------
+
+    def _load_highscores(self):
+        try:
+            with open(HIGHSCORES_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                return data
+        except (OSError, ValueError):
+            pass  # arquivo não existe ainda (primeira vez) ou tá corrompido
+        return []
+
+    def _save_highscores(self):
+        try:
+            with open(HIGHSCORES_PATH, "w", encoding="utf-8") as f:
+                json.dump(self.highscores, f, ensure_ascii=False, indent=2)
+        except OSError:
+            pass  # sem permissão de escrita — o ranking só não persiste pra próxima vez
+
+    def _record_benchmark(self, score):
+        """Guarda esse resultado no ranking dos MAX_HIGHSCORES maiores já
+        feitos (qualquer modo) e salva em disco. Devolve True se esse
+        resultado é o novo maior de todos os tempos."""
+        cpu = self._part("CPU")
+        gpu_labels = [p.label for p in self.parts if p.kind == "GPU" and p.locked]
+        gpu_desc = " + ".join(gpu_labels) if gpu_labels else "sem GPU"
+        entry = {
+            "score": score,
+            "config": f"{cpu.label} + {gpu_desc}",
+            "mode": "Empresa" if self.mode == "business" else "Conserto",
+            "when": datetime.datetime.now().strftime("%d/%m %H:%M"),
+        }
+        self.highscores.append(entry)
+        self.highscores.sort(key=lambda e: e["score"], reverse=True)
+        self.highscores = self.highscores[:MAX_HIGHSCORES]
+        self._save_highscores()
+        return bool(self.highscores) and self.highscores[0] is entry
 
     def _market_panel_rect(self):
         w, h = self.screen_size
@@ -821,7 +1037,22 @@ class BuildScene:
             if rect.collidepoint(pos):
                 self.market_tab = kind
                 return
+        multi_tab = self.market_tab in MULTI_SLOT_KINDS
         for variant, rect in self._market_row_rects(panel):
+            if multi_tab:
+                # RAM/GPU têm dois botõezinhos (+/-) em vez de um só
+                # Comprar/Vender: pode ter mais de uma variante instalada
+                # ao mesmo tempo, então não existe "a linha atual" só.
+                btn_h = min(32, rect.height - 6)
+                plus_rect = pygame.Rect(rect.right - 46, rect.centery - btn_h // 2, 36, btn_h)
+                minus_rect = pygame.Rect(rect.right - 90, rect.centery - btn_h // 2, 36, btn_h)
+                if plus_rect.collidepoint(pos):
+                    self._buy(self.market_tab, variant)
+                    return
+                if minus_rect.collidepoint(pos):
+                    self._sell(self.market_tab, variant["id"])
+                    return
+                continue
             buy_h = min(36, rect.height - 6)
             buy_rect = pygame.Rect(rect.right - 110, rect.centery - buy_h // 2, 94, buy_h)
             if buy_rect.collidepoint(pos):
@@ -829,6 +1060,8 @@ class BuildScene:
                     self._buy_board(variant)
                 elif self.market_tab == "OS":
                     self._buy_os(variant)
+                elif self._owned_count(self.market_tab, variant["id"]) > 0:
+                    self._sell(self.market_tab)
                 else:
                     self._buy(self.market_tab, variant)
                 return
@@ -875,14 +1108,29 @@ class BuildScene:
                 f"{SOCKET_LABEL[self.board_socket()]}. Troca a placa primeiro."
             )
             return
+        multi = kind in MULTI_SLOT_KINDS
+        if multi:
+            capacity = self._slot_capacity(kind)
+            owned_count = sum(1 for p in self.parts if p.kind == kind and p.owned)
+            if owned_count >= capacity:
+                self.message = (
+                    f"Sua placa só tem {capacity} slot(s) de {CATEGORY_LABEL[kind]} — "
+                    "vende um antes de comprar outro, ou troca de placa."
+                )
+                return
         if variant["price"] > self.money:
             self.message = f"Sem saldo pra comprar {variant['label']} ({format_money(variant['price'])})."
             return
         self.money -= variant["price"]
-        part = self._part(kind)
         fixing_mystery = kind == self.broken_kind
-        if part.locked:
-            self._remove_part(part)
+        if multi:
+            # Pega a próxima peça livre do "pool" dessa categoria — não
+            # substitui nenhuma das já instaladas, só adiciona mais uma.
+            part = next(p for p in self.parts if p.kind == kind and not p.owned)
+        else:
+            part = self._part(kind)
+            if part.locked:
+                self._remove_part(part)
         self._apply_variant(part, kind, variant)
         part.owned = True
         part.deliver()
@@ -893,6 +1141,30 @@ class BuildScene:
             self.message = f"{variant['label']} chegou! Era essa a peça com defeito — encaixa ela no lugar certo."
         else:
             self.message = f"{variant['label']} chegou! Encaixa ela no lugar certo."
+        self.show_market = False
+
+    def _sell(self, kind, variant_id=None):
+        """Vende de volta pra loja uma peça que o jogador tem nessa
+        categoria (instalada ou só largada na bancada), por um valor menor
+        que o preço de compra (SELL_PRICE_RATIO) — uma pequena
+        desvalorização, igual uma peça usada. Pra RAM/GPU (que podem ter
+        várias ao mesmo tempo), `variant_id` escolhe qual delas vender."""
+        if kind in MULTI_SLOT_KINDS:
+            part = next(
+                (p for p in self.parts if p.kind == kind and p.owned and p.variant_id == variant_id), None,
+            )
+        else:
+            part = self._part(kind)
+            if not part.owned:
+                part = None
+        if part is None:
+            return
+        refund = round(part.price * SELL_PRICE_RATIO, 2)
+        if part.locked:
+            self._remove_part(part)
+        part.owned = False
+        self.money += refund
+        self.message = f"{part.label} vendida de volta por {format_money(refund)}."
         self.show_market = False
 
     # --- modo empresa: anunciar, propostas, venda -----------------------
@@ -986,9 +1258,31 @@ class BuildScene:
             self.message = f"Proposta recusada — continua anunciado por {format_money(self.listing_price)}."
 
     def _complete_sale(self, price):
-        self.money += price
-        self.message = f"Vendido por {format_money(price)}! Monte o próximo PC."
+        """Fecha a venda. Se o cliente tinha pedido o PC pra uma
+        finalidade específica (ver `_roll_client_request`) e o benchmark
+        final não bateu o mínimo que ela exige, ele entrega putasso — paga
+        só uma fração (CLIENT_REQUEST_PENALTY_RATIO) do valor combinado em
+        vez do valor cheio."""
+        request = self.client_request
+        final_score = self.performance_score()
+        if request and final_score < request["min_score"]:
+            paid = round(price * CLIENT_REQUEST_PENALTY_RATIO, 2)
+            self.money += paid
+            self.message = (
+                f"O cliente queria um PC pra \"{request['label']}\" (mínimo "
+                f"{request['min_score']} pontos) e esse só fez {final_score}. Ele saiu "
+                f"reclamando e xingando — pagou só {format_money(paid)} dos "
+                f"{format_money(price)} combinados!"
+            )
+        else:
+            self.money += price
+            self.message = f"Vendido por {format_money(price)}! Monte o próximo PC."
         self._clear_bench_for_next_build()
+        if self.client_request:
+            self.message += (
+                f" Próximo pedido: {self.client_request['label']} "
+                f"(mín. {self.client_request['min_score']} pts)."
+            )
 
     def _beep_schedule(self, pattern):
         segments = []
@@ -1014,8 +1308,13 @@ class BuildScene:
                 part.pop_timer = max(0.0, part.pop_timer - dt)
         if self.powered_on:
             self.spin_time += dt
-        if self.diagnosing:
+        if self.diagnosing or self.missing_error_kind is not None:
             self.beep_time += dt
+        if self.missing_error_kind is not None and self._missing_requirement_kind() != self.missing_error_kind:
+            # A peça que faltava foi instalada (ou outra coisa foi
+            # desmontada no meio do caminho) — o código de erro não vale
+            # mais, some sozinho até a próxima tentativa de ligar.
+            self.missing_error_kind = None
         if self.mode == "business" and self.for_sale and self.pending_offer is None:
             self._update_sale(dt)
 
@@ -1099,9 +1398,9 @@ class BuildScene:
                 surface.blit(label_surf, (slot.rect.centerx - label_surf.get_width() // 2, slot.rect.top - 18))
 
         if self.powered_on:
-            for kind, radius in GLOW_RADIUS.items():
-                part = self._part(kind)
-                if part.locked:
+            for part in self.parts:
+                radius = GLOW_RADIUS.get(part.kind)
+                if radius and part.locked:
                     self._draw_glow(surface, part.pos, radius)
 
         for latch in self.latches:
@@ -1147,11 +1446,23 @@ class BuildScene:
                 surface, self.sell_button_rect, sell_label,
                 (255, 200, 40) if not self.for_sale else (90, 90, 60),
             )
+        self._draw_button(surface, self.config_button_rect, "CONFIG (C)", (70, 90, 110))
+        self._draw_button(surface, self.ranking_button_rect, "RANKING (V)", (70, 90, 110))
 
         if self.diagnosing and self.broken_kind is not None:
             pattern = BEEP_CODES[self.broken_kind]
             active = self._active_beep_index(pattern, self.beep_time)
             self._draw_beep_pattern(surface, pattern, (self.power_button_rect.x, self.power_button_rect.bottom + 14), active)
+        elif self.missing_error_kind is not None:
+            pattern = BEEP_CODES[self.missing_error_kind]
+            active = self._active_beep_index(pattern, self.beep_time)
+            label_surf = self.font_small.render(
+                f"Falta: {CATEGORY_LABEL[self.missing_error_kind]}", True, (255, 150, 90),
+            )
+            surface.blit(label_surf, (self.power_button_rect.x, self.power_button_rect.bottom + 10))
+            self._draw_beep_pattern(
+                surface, pattern, (self.power_button_rect.x, self.power_button_rect.bottom + 32), active,
+            )
 
         height = surface.get_height()
         draw_w, cap_w = self._total_draw(), self._psu_capacity()
@@ -1163,6 +1474,8 @@ class BuildScene:
             f"Placa: {board['label']} ({SOCKET_LABEL[board['socket']]})   |   "
             f"SO: {os_label}"
         )
+        if self.mode == "business" and self.client_request:
+            status += f"   |   Pedido: {self.client_request['label']} (mín. {self.client_request['min_score']} pts)"
         if self.mode == "business" and self.for_sale:
             status += f"   |   Anunciado: {format_money(self.listing_price)}"
         surface.blit(self.font.render(status, True, TEXT_COLOR), (20, height - 60))
@@ -1182,6 +1495,10 @@ class BuildScene:
             self._draw_offer(surface)
         if self.show_benchmark:
             self._draw_benchmark(surface)
+        if self.show_config:
+            self._draw_config(surface)
+        if self.show_ranking:
+            self._draw_ranking(surface)
 
     def _draw_manual(self, surface):
         w, h = self.screen_size
@@ -1207,6 +1524,113 @@ class BuildScene:
             y += step
 
         close_hint = self.font_small.render("Clique em qualquer lugar (ou ESC/M) pra fechar", True, (170, 170, 175))
+        surface.blit(close_hint, (panel.x + 24, panel.bottom - 34))
+
+    def _draw_config(self, surface):
+        """Painel só de leitura com a configuração atual do PC — cada
+        categoria (ou "— não instalado —") e o consumo total, pra não
+        precisar ficar lendo a barra de status apertada lá embaixo."""
+        w, h = self.screen_size
+        panel = pygame.Rect(w // 2 - 260, 60, 520, 680)
+        shade = pygame.Surface((w, h), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 160))
+        surface.blit(shade, (0, 0))
+        pygame.draw.rect(surface, (32, 30, 36), panel, border_radius=14)
+        pygame.draw.rect(surface, (90, 90, 100), panel, 2, border_radius=14)
+
+        title = self.font_big.render("Configuração atual", True, (235, 235, 240))
+        surface.blit(title, (panel.x + 24, panel.y + 18))
+
+        board = self._variant("PLACA", self.board_variant_id)
+        rows = [("Placa-mãe", f"{board['label']} ({SOCKET_LABEL[board['socket']]})")]
+        for kind in PART_ORDER:
+            if kind in MULTI_SLOT_KINDS:
+                capacity = self._slot_capacity(kind)
+                owned_parts = [p for p in self.parts if p.kind == kind and p.owned]
+                header = f"{CATEGORY_LABEL[kind]} ({len(owned_parts)}/{capacity} slots)"
+                if not owned_parts:
+                    rows.append((header, "— não instalado —"))
+                else:
+                    for i, part in enumerate(owned_parts, start=1):
+                        status = "" if part.locked else " (fora do encaixe)"
+                        label = header if i == 1 else ""
+                        rows.append((label, f"{part.label} — {part.detail}{status}"))
+            else:
+                part = self._part(kind)
+                if part.owned:
+                    status = "" if part.locked else " (fora do encaixe)"
+                    rows.append((CATEGORY_LABEL[kind], f"{part.label} — {part.detail}{status}"))
+                else:
+                    rows.append((CATEGORY_LABEL[kind], "— não instalado —"))
+        os_label = self._variant("OS", self.os_installed)["label"] if self.os_installed else "nenhum (sem benchmark)"
+        rows.append(("Sistema", os_label))
+        if self.mode == "business" and self.client_request:
+            rows.append((
+                "Pedido do cliente",
+                f"{self.client_request['label']} (mín. {self.client_request['min_score']} pontos)",
+            ))
+
+        top = panel.y + 66
+        step = (panel.bottom - 94 - top) / len(rows)
+        y = top
+        for label, value in rows:
+            label_surf = self.font_small.render(label, True, (170, 200, 220))
+            surface.blit(label_surf, (panel.x + 24, y))
+            value_surf = self.font.render(value, True, (225, 225, 230))
+            surface.blit(value_surf, (panel.x + 170, y - 3))
+            y += step
+
+        draw_w, cap_w = self._total_draw(), self._psu_capacity()
+        power_surf = self.font_small.render(
+            f"Consumo: {draw_w:.0f}W / {cap_w:.0f}W fornecidos pela fonte", True, (200, 200, 205),
+        )
+        surface.blit(power_surf, (panel.x + 24, panel.bottom - 64))
+
+        close_hint = self.font_small.render("Clique em qualquer lugar (ou ESC/C) pra fechar", True, (170, 170, 175))
+        surface.blit(close_hint, (panel.x + 24, panel.bottom - 34))
+
+    def _draw_ranking(self, surface):
+        """Painel com os MAX_HIGHSCORES maiores benchmarks já feitos
+        (persistidos em disco — ver HIGHSCORES_PATH), do melhor pro pior."""
+        w, h = self.screen_size
+        panel = pygame.Rect(w // 2 - 280, 80, 560, 620)
+        shade = pygame.Surface((w, h), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 170))
+        surface.blit(shade, (0, 0))
+        pygame.draw.rect(surface, (30, 28, 34), panel, border_radius=14)
+        pygame.draw.rect(surface, GLOW_COLOR, panel, 2, border_radius=14)
+
+        title = self.font_big.render("Ranking de benchmark", True, GLOW_COLOR)
+        surface.blit(title, (panel.x + 24, panel.y + 18))
+
+        if not self.highscores:
+            empty_surf = self.font.render(
+                "Nenhum benchmark registrado ainda.", True, (190, 190, 195),
+            )
+            surface.blit(empty_surf, (panel.x + 24, panel.y + 80))
+            hint_surf = self.font_small.render(
+                "Instala um sistema operacional e liga um PC pra entrar no ranking.",
+                True, (170, 170, 175),
+            )
+            surface.blit(hint_surf, (panel.x + 24, panel.y + 112))
+        else:
+            top = panel.y + 76
+            step = min(54.0, max(34.0, (panel.bottom - 60 - top) / len(self.highscores)))
+            y = top
+            for i, entry in enumerate(self.highscores, start=1):
+                rank_color = (255, 210, 60) if i == 1 else (200, 200, 205)
+                rank_surf = self.font.render(f"#{i}", True, rank_color)
+                surface.blit(rank_surf, (panel.x + 24, y))
+                score_surf = self.font.render(str(entry.get("score", 0)), True, (235, 235, 240))
+                surface.blit(score_surf, (panel.x + 84, y))
+                detail_surf = self.font_small.render(
+                    f"{entry.get('config', '')} · {entry.get('mode', '')} · {entry.get('when', '')}",
+                    True, (170, 200, 220),
+                )
+                surface.blit(detail_surf, (panel.x + 170, y + 4))
+                y += step
+
+        close_hint = self.font_small.render("Clique em qualquer lugar (ou ESC/V) pra fechar", True, (170, 170, 175))
         surface.blit(close_hint, (panel.x + 24, panel.bottom - 34))
 
     def _draw_market(self, surface):
@@ -1241,9 +1665,25 @@ class BuildScene:
         elif self.market_tab == "OS":
             current_id = self.os_installed
         else:
-            current_id = self._part(self.market_tab).variant_id if self._part(self.market_tab).owned else None
+            current_id = None
+        # Placa e SO não "vendem" aqui (a placa é a bancada, o SO é só
+        # software instalado na hora) — só peças físicas (CPU, RAM, GPU...).
+        sellable_tab = self.market_tab not in ("PLACA", "OS")
+        # RAM/GPU podem ter mais de uma instalada (às vezes de variantes
+        # diferentes) — usam +/- em vez de um botão Comprar/Vender só.
+        multi_tab = self.market_tab in MULTI_SLOT_KINDS
+        if multi_tab:
+            capacity = self._slot_capacity(self.market_tab)
+            total_owned = sum(1 for p in self.parts if p.kind == self.market_tab and p.owned)
+            slots_surf = self.font_small.render(
+                f"Slots: {total_owned}/{capacity} usados nessa placa", True, (200, 200, 205),
+            )
+            surface.blit(slots_surf, (panel.x + 220, panel.y + 24))
+
         for variant, rect in self._market_row_rects(panel):
-            is_current = variant["id"] == current_id
+            owned_qty = self._owned_count(self.market_tab, variant["id"]) if sellable_tab else 0
+            is_current = (owned_qty > 0) if multi_tab else (variant["id"] == current_id)
+            is_sell_row = is_current and sellable_tab and not multi_tab
             incompatible = self.market_tab == "CPU" and variant["socket"] != self.board_socket()
             if is_current:
                 bg = (52, 62, 50)
@@ -1265,13 +1705,40 @@ class BuildScene:
                     (225, 190, 190) if incompatible else (225, 225, 230),
                 )
                 surface.blit(line_surf, (rect.x + 12, rect.centery - line_surf.get_height() // 2))
-            price_surf = self.font_small.render(format_money(variant["price"]), True, (150, 220, 160))
+
+            if multi_tab:
+                price_surf = self.font_small.render(format_money(variant["price"]), True, (150, 220, 160))
+                surface.blit(price_surf, (rect.right - 210, rect.centery - price_surf.get_height() // 2 - 9))
+                if owned_qty > 0:
+                    qty_surf = self.font_small.render(f"você tem: {owned_qty}", True, (160, 210, 170))
+                    surface.blit(qty_surf, (rect.right - 210, rect.centery - price_surf.get_height() // 2 + 9))
+                btn_h = min(32, rect.height - 6)
+                plus_rect = pygame.Rect(rect.right - 46, rect.centery - btn_h // 2, 36, btn_h)
+                minus_rect = pygame.Rect(rect.right - 90, rect.centery - btn_h // 2, 36, btn_h)
+                can_buy = total_owned < capacity
+                pygame.draw.rect(surface, (255, 200, 40) if can_buy else (70, 70, 74), plus_rect, border_radius=6)
+                plus_surf = self.font.render("+", True, (30, 26, 10) if can_buy else (140, 140, 144))
+                surface.blit(plus_surf, plus_surf.get_rect(center=plus_rect.center))
+                pygame.draw.rect(surface, (225, 110, 90) if owned_qty > 0 else (70, 70, 74), minus_rect, border_radius=6)
+                minus_surf = self.font.render("–", True, (30, 10, 10) if owned_qty > 0 else (140, 140, 144))
+                surface.blit(minus_surf, minus_surf.get_rect(center=minus_rect.center))
+                continue
+
+            if is_sell_row:
+                refund = round(variant["price"] * SELL_PRICE_RATIO, 2)
+                price_surf = self.font_small.render(f"Vende: {format_money(refund)}", True, (235, 170, 120))
+            else:
+                price_surf = self.font_small.render(format_money(variant["price"]), True, (150, 220, 160))
             surface.blit(price_surf, (rect.right - 210, rect.centery - price_surf.get_height() // 2))
 
             buy_h = min(36, rect.height - 6)
             buy_rect = pygame.Rect(rect.right - 110, rect.centery - buy_h // 2, 94, buy_h)
-            pygame.draw.rect(surface, (255, 200, 40), buy_rect, border_radius=8)
-            buy_label = self.font_small.render("Comprar", True, (30, 26, 10))
+            if is_sell_row:
+                pygame.draw.rect(surface, (225, 110, 90), buy_rect, border_radius=8)
+                buy_label = self.font_small.render("Vender", True, (30, 10, 10))
+            else:
+                pygame.draw.rect(surface, (255, 200, 40), buy_rect, border_radius=8)
+                buy_label = self.font_small.render("Comprar", True, (30, 26, 10))
             surface.blit(buy_label, buy_label.get_rect(center=buy_rect.center))
 
     def _wrap_text(self, font, text, max_width):
@@ -1305,14 +1772,25 @@ class BuildScene:
                 f"{MARKET_NAME}, monta um PC que ligue, instala um sistema "
                 "operacional e anuncia pra vender. Quanto mais caro em cima "
                 "do preço justo, mais demora (ou chega uma proposta mais "
-                "baixa) — barato demais vende quase na hora."
+                "baixa) — barato demais vende quase na hora. Cada cliente "
+                "pede o PC pra uma finalidade específica, com um benchmark "
+                "mínimo — se o PC não bater isso, ele entrega mal-humorado "
+                "e paga bem menos do que o combinado."
             )
             lines = self._wrap_text(self.font, body, panel.width - 48)
             y = panel.y + 74
             for line in lines:
                 surface.blit(self.font.render(line, True, (220, 220, 225)), (panel.x + 24, y))
                 y += 30
-            y += 14
+            y += 10
+            if self.client_request:
+                request_surf = self.font_small.render(
+                    f"Esse cliente quer: {self.client_request['label']} "
+                    f"(benchmark mínimo: {self.client_request['min_score']} pontos).",
+                    True, (160, 210, 220),
+                )
+                surface.blit(request_surf, (panel.x + 24, y))
+                y += 24
             money_surf = self.font_small.render(
                 f"Você começa com {format_money(self.money)}.", True, (255, 200, 40),
             )
@@ -1357,6 +1835,18 @@ class BuildScene:
             True, (180, 180, 185),
         )
         surface.blit(fair_surf, (panel.x + 24, panel.y + 52))
+
+        if self.client_request:
+            score_now = self.performance_score()
+            meets = score_now >= self.client_request["min_score"]
+            warn_text = (
+                f"Benchmark atual: {score_now} pontos — pedido: "
+                f"{self.client_request['label']} (mín. {self.client_request['min_score']})."
+            )
+            if not meets:
+                warn_text += " Abaixo do mínimo — o cliente vai reclamar e pagar bem menos!"
+            warn_surf = self.font_small.render(warn_text, True, (150, 220, 160) if meets else (255, 140, 100))
+            surface.blit(warn_surf, (panel.x + 24, panel.y + 76))
 
         close_rect = pygame.Rect(panel.right - 50, panel.y + 14, 36, 36)
         pygame.draw.rect(surface, (60, 60, 66), close_rect, border_radius=8)
@@ -1407,12 +1897,19 @@ class BuildScene:
 
         title = self.font_big.render("Benchmark GM OS", True, GLOW_COLOR)
         surface.blit(title, (panel.x + 24, panel.y + 20))
+        if self._last_benchmark_is_record:
+            badge = self.font.render("NOVO RECORDE!", True, (255, 210, 60))
+            surface.blit(badge, (panel.right - badge.get_width() - 20, panel.y + 26))
         score_surf = pygame.font.SysFont("Arial", 48, bold=True).render(str(self.benchmark_score), True, (255, 255, 255))
         surface.blit(score_surf, (panel.x + 24, panel.y + 64))
         pts_surf = self.font_small.render("pontos", True, (180, 180, 185))
         surface.blit(pts_surf, (panel.x + 28 + score_surf.get_width(), panel.y + 98))
 
-        y = panel.y + 140
+        best_score = self.highscores[0]["score"] if self.highscores else self.benchmark_score
+        best_surf = self.font_small.render(f"Maior já feito no ranking: {best_score} pontos", True, (180, 200, 215))
+        surface.blit(best_surf, (panel.x + 24, panel.y + 122))
+
+        y = panel.y + 164
         surface.blit(self.font.render("Indicado para:", True, (220, 220, 225)), (panel.x + 24, y))
         y += 34
         for use in self.performance_uses(self.benchmark_score):
