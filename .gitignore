@@ -38,3 +38,8 @@ crashlytics-build.properties
 # Python (pc_builder/)
 __pycache__/
 *.pyc
+
+# PyInstaller (executavel standalone gerado localmente)
+pc_builder/build/
+pc_builder/dist/
+pc_builder/*.spec
