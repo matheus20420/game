@@ -26,6 +26,7 @@ import random
 
 import pygame
 
+from constants import HEIGHT, WIDTH
 from entities import Latch, Part, Slot
 from pc_sprites import SpriteLibrary
 from sprites import build_sprites
@@ -323,7 +324,11 @@ class BuildScene:
         self.font_small = pygame.font.SysFont("Arial", 15)
         self.font_big = pygame.font.SysFont("Arial", 26, bold=True)
 
-        width, height = pygame.display.get_surface().get_size()
+        # Tamanho lógico fixo do canvas (não o da tela/janela real — em
+        # tela cheia elas podem ter outra resolução e proporção; o jogo
+        # desenha sempre em WIDTH x HEIGHT e o main.py escala isso pra
+        # caber na tela de verdade).
+        width, height = WIDTH, HEIGHT
         self.screen_size = (width, height)
         self.bg_sprites = build_sprites(width, height)
         self.lib = SpriteLibrary(FRAMES_DIR)

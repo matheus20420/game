@@ -2,6 +2,8 @@
 
 import pygame
 
+from constants import HEIGHT, WIDTH
+
 BG_COLOR = (18, 24, 21)
 TITLE_COLOR = (205, 240, 210)
 SUBTITLE_COLOR = (190, 200, 195)
@@ -41,7 +43,10 @@ class MenuScene:
         self.button_font = pygame.font.SysFont("Arial", 28, bold=True)
         self.hint_font = pygame.font.SysFont("Arial", 16)
 
-        w, h = pygame.display.get_surface().get_size()
+        # Tamanho lógico fixo (não o da tela/janela real — ver main.py):
+        # o menu sempre desenha em WIDTH x HEIGHT, escalado depois pra
+        # caber na tela de verdade, mesmo em tela cheia.
+        w, h = WIDTH, HEIGHT
         self.size = (w, h)
         cx, cy = w // 2, h // 2
         self.buttons = [
